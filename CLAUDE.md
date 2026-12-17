@@ -37,13 +37,14 @@ External services: none. No network, no keys.
 ## 3. Folder map
 | Path | Belongs here | Not here |
 |---|---|---|
-| `app/crates/core` | Model, scale, linear, area, count, summary, `ost_totals`, units parser. Pure math, no IO | UI, file formats |
+| `app/crates/core` | Model, scale, linear, area, count, summary, `ost_totals`, units parser, snap, typicals, zones, revisions, edit, estimate_tab. Pure math, no IO | UI, file formats |
+| `app/crates/bid` | QuickBid-style pricing: item qty, labor and crews, markups, back-solve, takeoff sync, bid Excel report, `examples/price.rs` | UI |
 | `app/crates/ost` | `.osp` and `.ost` reader into the core model | Writing OST files |
-| `app/crates/quickbid` | `.qbp` reader (model, parse, attrs, summary) | Pricing math (not built) |
+| `app/crates/quickbid` | `.qbp` reader (model, parse, attrs, summary) | Pricing math (in `crates/bid`) |
 | `app/crates/pdf` | Pdfium wrapper (`PlanFile`, render page, render region) | Anything else |
 | `app/crates/store` | `.reaproj` SQLite, `SCHEMA_VERSION` and `migrate` | UI state |
 | `app/crates/export` | Summary grid and multi-sheet books to `.xlsx` (Summary export wired in `desktop/src/excel.rs`) | |
-| `app/desktop/src` | egui app: main, doc, geom, project, tools, viewer, conditions_ui, quantities | Quantity rules (go in core) |
+| `app/desktop/src` | egui app: main, doc, geom, project, tools, viewer, conditions_ui, quantities, excel, bid_ui | Quantity rules (go in core) |
 | `app/vendor/pdfium` | Bundled `pdfium.dll`, LICENSE, VERSION (tracked in git) | |
 | `tools/` | `ost-answer-key.ps1` (exports an OST .mdb copy to CSV for the parity test) | |
 | `docs/spec`, `docs/study` | Our paraphrased specs and evidence ledgers (IDs like OST-05-015, QB-08-015) | Raw vendor text |
@@ -184,9 +185,13 @@ Data and systems:
 
 ## 11. Status
 Phase 1 nearly done: M0 to M4 built; OST quantity rules match 99.82% of 46,173 stored quantities;
-OST (37 of 38 .osp) and QuickBid (17 of 17 .qbp) readers work. Not built: QuickBid
-pricing math (BidTotal, markups), TIFF pages, backouts drawing, snap (only the 15 degree angle snap is built), multi-select, attachments (codes 12, 33),
-Round Quantity on linear, typical page repeats.
-Open problem: `.reaproj` OST round trip test fails (Traps 3). Next: fix it, Pantheon integration, QuickBid pricing.
+OST (37 of 38 .osp) and QuickBid (17 of 17 .qbp) readers work. 2026-12-17 branch
+`claude/rea-bid-engine-2026-12-17` added: `rea-bid` pricing engine and Bid window (estimate saved in
+`.reaproj`), Summary Excel export button, 15 degree snap (Shift frees), Alt+click split linear, and
+core math for typicals, zones (convex only), revisions/overlay alignment and the Estimate tab.
+Not built: typicals/zones/revisions not wired into `ost_totals` or the UI, overlays drawing,
+TIFF pages, backouts drawing, point snap, multi-select, attachments (codes 12, 33), Round Quantity
+on linear, alternates and change orders, proposals. Traps 3: `float_roundtrip` now on; re-run the
+ignored round-trip test on JC's PC. Plan and gap list: `docs/handoff-2026-12-17.md`.
 JC owes: one reference export of a real job (OST Summary and Estimate, QuickBid bid summary) into `reference/`.
 Untracked `AGENTS.md` in the repo root is an older copy of this file; do not rely on it. Full log: `docs/HISTORY.md`.
