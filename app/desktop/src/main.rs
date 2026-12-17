@@ -13,6 +13,8 @@ mod geom;
 mod links;
 mod page_turn;
 mod plan;
+mod print;
+mod print_ui;
 mod project;
 mod quantities;
 mod revisions_ui;
@@ -110,6 +112,7 @@ struct App {
     pending: Option<Pending>,
     allow_close: bool,
     bid: bid_ui::BidUi,
+    print: print_ui::PrintUi,
 }
 
 fn model_scale(s: cs::Scale) -> Scale {
@@ -629,6 +632,13 @@ impl eframe::App for App {
                         ui.close();
                         self.export_excel();
                     }
+                    if ui
+                        .add_enabled(has, egui::Button::new("Print to PDF..."))
+                        .clicked()
+                    {
+                        ui.close();
+                        self.print.open = true;
+                    }
                     ui.separator();
                     if ui.button("Exit").clicked() {
                         ui.close();
@@ -789,6 +799,22 @@ impl eframe::App for App {
 
         if export {
             self.export_excel();
+        }
+
+        let printed = self.print.show(
+            &ctx,
+            self.open.as_ref().map(|o| &o.doc),
+            self.open.as_ref().map(|o| &o.viewer),
+            self.open.as_ref().and_then(|o| o.path.as_deref()),
+        );
+        if let Some(msg) = printed {
+            match msg {
+                Ok(info) => {
+                    self.info = Some(info);
+                    self.error = None;
+                }
+                Err(e) => self.error = Some(e),
+            }
         }
 
         if let Some(msg) = self.bid.show(&ctx, self.open.as_ref().map(|o| &o.doc)) {

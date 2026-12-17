@@ -81,7 +81,7 @@ pub fn file_name(project: &str) -> String {
 /// Today's date for the title line.
 // shortcut: UTC date, since the workspace has no time zone crate; switch to the local date
 // if a date crate is ever added.
-fn today() -> String {
+pub(crate) fn today() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());

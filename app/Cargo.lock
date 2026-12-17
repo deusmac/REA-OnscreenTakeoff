@@ -2887,6 +2887,7 @@ name = "rea-export"
 version = "0.1.0"
 dependencies = [
  "calamine",
+ "flate2",
  "rust_xlsxwriter",
  "tempfile",
  "thiserror 2.0.21",

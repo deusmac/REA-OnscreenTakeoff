@@ -8,6 +8,7 @@
 use std::path::{Path, PathBuf};
 
 pub mod book;
+pub mod pdf_out;
 pub use book::{write_book, Book, Cell, Sheet};
 
 use rust_xlsxwriter::{Format, Workbook, XlsxError};
