@@ -23,6 +23,9 @@ Newest entry on top. Older entries are never deleted.
   411 passed, 0 failed, 5 ignored.
 - Round eight: join, simplify, vertex edit, deskew, supplier quotes, CSV exports, cover
   letter. 444 passed, 0 failed, 5 ignored.
+- Round nine: Windows default-printer printing, CCITT G3 1D TIFF, deskew for PDF pages,
+  Bid undo, supplier freight and tax posted, packages. 464 passed, 0 failed, 5 ignored.
+  Windows clippy clean via the windows-gnu target.
 
 ### 2026-11-16 - CLAUDE.md rewrite
 - CLAUDE.md cut from 335 to under 200 lines. The old changelog (section 9) is below, unchanged.

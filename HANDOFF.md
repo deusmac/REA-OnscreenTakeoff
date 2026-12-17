@@ -35,7 +35,11 @@ and it can open their job files (`.osp`, `.ost`, `.qbp`).
   cargo fmt --all --check
   ```
   `rea-pdf` tests need pdfium, which is bundled for Windows only, so they are skipped off Windows.
-  Last result: 444 passed, 0 failed, 5 ignored.
+  Last result: 464 passed, 0 failed, 5 ignored.
+- Windows-only code (printing) is type-checked from Linux with
+  `rustup target add x86_64-pc-windows-gnu`, `apt install gcc-mingw-w64-x86-64`, then
+  `cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings`
+  (clean as of round nine).
 - Sample bid without the UI: `cargo run -p rea-bid --example price -- crates/bid/examples/sample-estimate.json`
   (fictional job; bid total 45,740.59).
 - The UI has never been looked at on a screen by the cloud agents (no display there). Treat every
@@ -53,7 +57,7 @@ Crates in `app/crates`:
   (containers, sizes/styles, swap, mixtures, chains), supplier quotes, CSV exports, Excel reports
   incl. proposal and cover letter, `.qbp` import (`qbp.rs`, code meanings are guesses).
 - `ost`: reads `.osp`/`.ost` jobs. `quickbid`: reads `.qbp`. `pdf`: pdfium wrapper incl. page text.
-  `image`: PNG/JPG/TIFF plans (incl. black-and-white and palette), rotate, deskew.
+  `image`: PNG/JPG/TIFF plans (incl. black-and-white, palette and CCITT G3 1D), rotate, deskew.
   `store`: `.reaproj` SQLite file (extras table holds JSON for newer features).
   `export`: Excel books and a hand-written PDF writer (`pdf_out.rs`).
 Desktop app in `app/desktop/src`:
@@ -79,9 +83,11 @@ snap, split, join, simplify, vertex edit, multi-select, move, copy, paste, rotat
 attachments, multi-condition draw, zones of any shape, page repeats, typical groups and markers,
 overlays with two-point align and red/green compare, replace sheet with takeoff carried, revision
 quantity delta, annotations, legend, named views, hot links with Back/Forward, find text, page
-rotate, deskew (image plans), Summary with group by zone, Excel export, Print to PDF, masters.
+rotate, deskew (image and PDF plans), Summary with group by zone, Excel export, Print to PDF,
+Print to the Windows default printer, masters, packages (`.reapkg`).
 Bid: items, assemblies, payroll, crews, markups, alternates, change orders, schedule of values,
-proposal and cover letter, material rules, supplier quotes, CSV exports, `.qbp` import.
+proposal and cover letter, material rules, supplier quotes (freight and tax posted as other cost),
+CSV exports, `.qbp` import, undo and redo in the Bid window (Ctrl+Z, Ctrl+Y).
 
 ## 7. Known issues and guesses
 - Nothing has been run on screen. Expect layout and usability bugs.
@@ -89,10 +95,10 @@ proposal and cover letter, material rules, supplier quotes, CSV exports, `.qbp` 
   lengths) in `crates/bid/src/qbp.rs` is guessed and marked `shortcut`. Confirm on a real job.
 - Typical groups: the drawn original counts once plus each marker. OST may count group content
   only through markers. Check on a real job before trusting totals.
-- Deskew works on image plans only (not scanned PDFs, print or overlay renders).
+- CCITT G3 2D (and G4) TIFF still return an error.
+- Printing sends the saved PDF to the Windows default printer; no printer or copies choice yet.
+- Bid undo: a half-typed cell edit is saved only when the field loses focus.
 - Hot links point at pages, not named views. Find text reads all pages on the UI thread.
-- Supplier quote freight and tax are reported but not posted to the estimate.
-- Bid window edits have no undo.
 - `cargo test` round-trip test for stored floats is ignored off Windows; re-run on John's PC.
 - If an agent reads `AGENTS.md`: John's local untracked `AGENTS.md` is an old copy of CLAUDE.md.
   Rules here and in `CLAUDE.md` win.
@@ -101,9 +107,9 @@ proposal and cover letter, material rules, supplier quotes, CSV exports, `.qbp` 
 1. John runs `run.bat`, opens a real OST job and a real `.qbp`, and lists what looks wrong. Fix those first.
 2. Confirm the `.qbp` code tables against Quick Bid's own report for the same job; re-run the OST
    parity tests on `E:\opentakeoff-study\corpus`.
-3. Direct printing to a printer (Windows print dialog), CCITT G3 TIFF, deskew for scanned PDFs.
-4. Packages (save and reuse a set of conditions and items as one unit), then multi-user database.
-5. Performance: background text extraction and rendering, bigger jobs.
+3. Performance: background text extraction and rendering, bigger jobs.
+4. Printer and copies choice; CCITT G3 2D and G4 TIFF.
+5. Multi-user database (shared jobs over a network folder or server).
 
-Next concrete step for an agent with no PC access: pick one item from 3 or 4, build it on the
+Next concrete step for an agent with no PC access: pick one item from 3 to 5, build it on the
 work branch with tests, push, and update sections 6 to 8 here.
