@@ -2846,6 +2846,7 @@ version = "0.1.0"
 dependencies = [
  "calamine",
  "rea-export",
+ "rea-quickbid",
  "serde",
  "serde_json",
  "tempfile",
