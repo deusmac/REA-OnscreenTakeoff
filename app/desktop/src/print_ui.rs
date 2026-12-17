@@ -1,8 +1,7 @@
-//! The Print to PDF dialog (File menu): plan pages with takeoff and markup, or the
-//! quantity report. Thin glue: it picks the pages and a save path, renders each plan
-//! image through the viewer's opened plan files, and hands the drawing to `print`.
-// shortcut: prints to a PDF the user then prints from any viewer; add direct OS printing
-// once a print dialog crate is in the workspace.
+//! The Print dialog (File menu Print and Print to PDF): plan pages with takeoff and markup,
+//! or the quantity report. Thin glue: it picks the pages and a save path (or a temp file
+//! for the printer, see `os_print`), renders each plan image through the viewer's opened
+//! plan files, and hands the drawing to `print`.
 
 use std::path::Path;
 
@@ -67,7 +66,8 @@ impl PrintUi {
         }
         let mut open = self.open;
         let mut go = false;
-        egui::Window::new("Print to PDF")
+        let mut to_printer = false;
+        egui::Window::new("Print")
             .open(&mut open)
             .default_width(340.0)
             .show(ctx, |ui| {
@@ -84,14 +84,26 @@ impl PrintUi {
                     }
                 }
                 ui.separator();
-                ui.label("The PDF opens in any viewer for printing.");
-                go = ui.button("Save PDF...").clicked();
+                ui.horizontal(|ui| {
+                    go = ui.button("Save PDF...").clicked();
+                    to_printer = ui
+                        .button("Print...")
+                        .on_hover_text("Default printer, through the PDF program (Windows)")
+                        .clicked();
+                });
             });
         self.open = open;
+        let report = self.what == What::Report;
+        if to_printer {
+            let path = crate::os_print::temp_pdf_path(&doc.project.name);
+            return Some(self.write(doc, viewer, &path, report).and_then(|_| {
+                self.open = false;
+                crate::os_print::send(&path)
+            }));
+        }
         if !go {
             return None;
         }
-        let report = self.what == What::Report;
         let mut dialog = rfd::FileDialog::new()
             .set_title("Print to PDF")
             .add_filter("PDF document", &["pdf"])
@@ -100,16 +112,27 @@ impl PrintUi {
             dialog = dialog.set_directory(dir);
         }
         let path = dialog.save_file()?.with_extension("pdf");
-        self.opts.date = crate::excel::today();
-        let result = if report {
-            self.print_report(doc, &path)
-        } else {
-            self.print_pages(doc, viewer, &path)
-        };
+        let result = self.write(doc, viewer, &path, report);
         if result.is_ok() {
             self.open = false;
         }
         Some(result)
+    }
+
+    /// Writes the chosen pages or the report to the PDF at `path`.
+    fn write(
+        &mut self,
+        doc: &Doc,
+        viewer: &Viewer,
+        path: &Path,
+        report: bool,
+    ) -> Result<String, String> {
+        self.opts.date = crate::excel::today();
+        if report {
+            self.print_report(doc, path)
+        } else {
+            self.print_pages(doc, viewer, path)
+        }
     }
 
     fn page_controls(&mut self, ui: &mut egui::Ui) {
@@ -176,7 +199,11 @@ impl PrintUi {
             let l = print::layout(turn.view_size(), self.opts.paper, self.opts.header_footer);
             let raster = plan.and_then(|f| {
                 let img = f
-                    .render_page(file_page, print::render_scale(&l, self.opts.dpi))
+                    .render_page_deskewed(
+                        file_page,
+                        print::render_scale(&l, self.opts.dpi),
+                        doc.page_skew_deg(i),
+                    )
                     .ok()?;
                 let img = crate::plan::turn(img, q);
                 Some(PlanRaster {

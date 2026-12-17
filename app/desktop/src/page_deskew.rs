@@ -1,5 +1,6 @@
-//! Page menu Deskew and Clear deskew (OST-11-039). The angle is estimated from the image
-//! plan (`rea_image::deskew`) and stored per page by `Doc::set_page_skew`.
+//! Page menu Deskew and Clear deskew (OST-11-039). The angle is estimated from the plan
+//! (`rea_image::deskew`; image plans and scanned PDF pages alike) and stored per page by
+//! `Doc::set_page_skew`.
 // shortcut: automatic estimate only, no OST-style "drag along a known horizontal" dialog;
 // add the manual line when an estimate reads wrong on a real scan.
 

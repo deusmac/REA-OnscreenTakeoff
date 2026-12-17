@@ -191,6 +191,73 @@ pub fn deskew(img: &Image, skew_deg: f64) -> Result<Image, DeskewError> {
     })
 }
 
+/// A pixel rectangle `(x, y, width, height)` of a page render.
+pub type PxRect = (i32, i32, i32, i32);
+
+/// The rectangle of the skewed (as stored) render that the deskewed region `region` samples
+/// from, at the same scale, with a pixel of margin, clipped to a full render of `limit`
+/// pixels. `center` is the page center in render pixels. Used to render only part of a
+/// page (a PDF tile) before `deskew_region`.
+pub fn skewed_source_rect(
+    region: PxRect,
+    center: (f64, f64),
+    skew_deg: f64,
+    limit: (i32, i32),
+) -> PxRect {
+    let (x, y, w, h) = region;
+    let sc = skew_deg.to_radians().sin_cos();
+    let corners = [(x, y), (x + w, y), (x, y + h), (x + w, y + h)]
+        .map(|(cx, cy)| skewed_from((f64::from(cx), f64::from(cy)), center, sc));
+    let lo = |f: fn(&(f64, f64)) -> f64| corners.iter().map(f).fold(f64::INFINITY, f64::min);
+    let hi = |f: fn(&(f64, f64)) -> f64| corners.iter().map(f).fold(f64::NEG_INFINITY, f64::max);
+    let clamp = |v: f64, max: i32| (v.max(0.0).min(f64::from(max.max(0)))) as i32;
+    let x0 = clamp(lo(|p| p.0).floor() - 1.0, limit.0);
+    let y0 = clamp(lo(|p| p.1).floor() - 1.0, limit.1);
+    let x1 = clamp(hi(|p| p.0).ceil() + 1.0, limit.0);
+    let y1 = clamp(hi(|p| p.1).ceil() + 1.0, limit.1);
+    (x0, y0, x1 - x0, y1 - y0)
+}
+
+/// Region `region` of the deskewed page render: result pixel (c, r) is render pixel
+/// (x + c, y + r) of the page turned back by `skew_deg` about `center` (render pixels).
+/// `src` holds skewed render pixels starting at render pixel `src_at`; anything outside it
+/// is white. With `src` the whole render, `src_at` (0, 0) and the render's center, this is
+/// `deskew`. Same page point convention as `ImageFile::render_region_deskewed`.
+pub fn deskew_region(
+    src: &Image,
+    src_at: (i32, i32),
+    region: PxRect,
+    center: (f64, f64),
+    skew_deg: f64,
+) -> Result<Image, DeskewError> {
+    if !skew_deg.is_finite() {
+        return Err(DeskewError::NotFinite);
+    }
+    let (x, y, w, h) = region;
+    let (w, h) = (w.max(0) as usize, h.max(0) as usize);
+    let mut rgba = vec![255u8; w * h * 4];
+    if src.width > 0 && src.height > 0 {
+        if src.rgba.len() != src.width * src.height * 4 {
+            return Err(DeskewError::BadBuffer);
+        }
+        let sc = skew_deg.to_radians().sin_cos();
+        for r in 0..h {
+            for c in 0..w {
+                let p = (f64::from(x) + c as f64 + 0.5, f64::from(y) + r as f64 + 0.5);
+                let (qx, qy) = skewed_from(p, center, sc);
+                let d = (r * w + c) * 4;
+                let px = sample(src, qx - f64::from(src_at.0), qy - f64::from(src_at.1));
+                rgba[d..d + 4].copy_from_slice(&px);
+            }
+        }
+    }
+    Ok(Image {
+        width: w,
+        height: h,
+        rgba,
+    })
+}
+
 impl ImageFile {
     /// Skew of page `index` (see `estimate_skew`), measured on the full decoded page.
     pub fn estimate_page_skew(&self, index: usize) -> Result<Result<f64, DeskewError>, Error> {
@@ -308,7 +375,45 @@ mod tests {
     }
 
     #[test]
+    fn region_deskew_matches_whole_page_deskew() {
+        let img = skewed_plan(120, 90, 2.0);
+        let whole = deskew(&img, 2.0).unwrap();
+        let center = (60.0, 45.0);
+        let full = deskew_region(&img, (0, 0), (0, 0, 120, 90), center, 2.0).unwrap();
+        assert_eq!(full, whole);
+        // A tile rendered from only the source pixels it needs gives the same pixels.
+        let region = (30, 20, 50, 40);
+        let (sx, sy, sw, sh) = skewed_source_rect(region, center, 2.0, (120, 90));
+        let mut part = Image {
+            width: sw as usize,
+            height: sh as usize,
+            rgba: Vec::new(),
+        };
+        for r in sy..sy + sh {
+            let i = (r as usize * 120 + sx as usize) * 4;
+            part.rgba
+                .extend_from_slice(&img.rgba[i..i + sw as usize * 4]);
+        }
+        let tile = deskew_region(&part, (sx, sy), region, center, 2.0).unwrap();
+        for r in 0..40 {
+            for c in 0..50 {
+                let a = &tile.rgba[(r * 50 + c) * 4..][..4];
+                let b = &whole.rgba[((r + 20) * 120 + c + 30) * 4..][..4];
+                assert_eq!(a, b, "{c},{r}");
+            }
+        }
+    }
+
+    #[test]
     fn bad_input_is_an_error() {
+        let img = skewed_plan(20, 20, 1.0);
+        assert!(deskew_region(&img, (0, 0), (0, 0, 4, 4), (10.0, 10.0), f64::NAN).is_err());
+        let broken = Image {
+            width: 3,
+            height: 3,
+            rgba: vec![0; 5],
+        };
+        assert!(deskew_region(&broken, (0, 0), (0, 0, 2, 2), (1.0, 1.0), 1.0).is_err());
         let empty = Image {
             width: 0,
             height: 0,

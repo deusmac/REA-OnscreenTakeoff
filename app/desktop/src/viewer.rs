@@ -68,6 +68,8 @@ pub struct OverlayCompare {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct OverlayKey {
     page: usize,
+    /// Overlay page deskew and, for a compare, base page deskew, as bits.
+    skew: (u64, u64),
     compare: Option<(usize, [u64; 4])>,
 }
 
@@ -317,7 +319,8 @@ impl Viewer {
         Ok(())
     }
 
-    /// Renders the overlay page (project page index `page`) once, at the low-detail size.
+    /// Renders the overlay page (project page index `page`, deskewed by `skew_deg`) once,
+    /// at the low-detail size.
     /// With `compare`, renders the base page too and shows the compare composite instead
     /// of the tinted overlay (see `compare_composite`).
     // shortcut: overlay is the low-detail whole-page image only, no sharp zoomed render;
@@ -327,10 +330,12 @@ impl Viewer {
         ctx: &egui::Context,
         page: usize,
         file_page: usize,
+        skew_deg: f64,
         compare: Option<OverlayCompare>,
     ) -> Result<(), crate::plan::Error> {
         let key = OverlayKey {
             page,
+            skew: (skew_deg.to_bits(), self.skew.to_bits()),
             compare: compare.map(|c| {
                 let a = c.align;
                 (
@@ -349,7 +354,7 @@ impl Viewer {
         };
         let size = self.sizes.get(page).copied().unwrap_or(Vec2::splat(1.0));
         let scale = BASE_PX / size.x.max(size.y);
-        let mut img = self.files[fi].render_page(file_page, scale)?;
+        let mut img = self.files[fi].render_page_deskewed(file_page, scale, skew_deg)?;
         if let Some(c) = compare {
             if let Some(shown) = self.compare_composite(ctx, &img, scale, c)? {
                 self.overlay = Some(shown);
@@ -389,7 +394,8 @@ impl Viewer {
             .copied()
             .unwrap_or(Vec2::splat(1.0));
         let scale = BASE_PX / size.x.max(size.y);
-        let base = self.files[bi].render_page(c.base_file_page, scale)?;
+        // The base page is the current page, so it takes the viewer's deskew.
+        let base = self.files[bi].render_page_deskewed(c.base_file_page, scale, self.skew)?;
         let src = Raster {
             rgba: &over.rgba,
             width: over.width,

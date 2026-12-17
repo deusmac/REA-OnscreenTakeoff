@@ -1,5 +1,5 @@
 //! TIFF pixel decoding to RGBA: gray at 1, 2, 4, 8 and 16 bits (bitonal scans, CCITT
-//! Group 4 included), RGB, RGBA and palette (color-mapped) images. Plan import file types:
+//! Group 4 included, and one-dimensional Group 3 and modified Huffman), RGB, RGBA and palette (color-mapped) images. Plan import file types:
 //! OST-03-011, OST-03-016.
 //!
 //! The `tiff` crate already turns WhiteIsZero into BlackIsZero while decoding, so gray
@@ -14,6 +14,7 @@ use tiff::decoder::{Decoder, DecodingResult};
 use tiff::tags::Tag;
 use tiff::ColorType;
 
+use crate::ccitt_g3::{self, Rows};
 use crate::{Error, Image};
 
 /// PhotometricInterpretation value for a color-mapped image.
@@ -27,8 +28,8 @@ pub(crate) fn decode(bytes: &[u8], index: usize) -> Result<Image, Error> {
     dec.seek_to_image(index).map_err(|_| Error::NoPage(index))?;
     let (w, h) = dec.dimensions()?;
     match dec.find_tag_unsigned::<u16>(Tag::Compression)? {
-        Some(2) => return Err(Error::Compression("CCITT modified Huffman (RLE)".into())),
-        Some(3) => return Err(Error::Compression("CCITT Group 3 fax".into())),
+        Some(2) => return fax_1d(&mut dec, bytes, w, h, Rows::ByteAligned),
+        Some(3) => return fax_1d(&mut dec, bytes, w, h, Rows::EndOfLine),
         _ => {}
     }
     let n = w as usize * h as usize;
@@ -79,6 +80,84 @@ pub(crate) fn decode(bytes: &[u8], index: usize) -> Result<Image, Error> {
     Ok(Image {
         width: w as usize,
         height: h as usize,
+        rgba,
+    })
+}
+
+/// Group3Options (T4Options) tag number.
+const TAG_T4_OPTIONS: u16 = 292;
+/// FillOrder value for bits stored least significant first.
+const FILL_LSB_FIRST: u16 = 2;
+/// Largest fax page decoded, in pixels (about 4.7 m by 4.7 m at 400 dpi).
+const FAX_MAX_PIXELS: usize = 1 << 30;
+
+/// CCITT compression 2 or one-dimensional compression 3, decoded strip by strip.
+fn fax_1d(
+    dec: &mut Decoder<Cursor<&[u8]>>,
+    bytes: &[u8],
+    w: u32,
+    h: u32,
+    rows: Rows,
+) -> Result<Image, Error> {
+    let (w, h) = (w as usize, h as usize);
+    if w.checked_mul(h).is_none_or(|n| n > FAX_MAX_PIXELS) {
+        return Err(Error::Unsupported(format!(
+            "{w} x {h} fax page is too large"
+        )));
+    }
+    if rows == Rows::EndOfLine {
+        let opts = dec
+            .find_tag_unsigned::<u32>(Tag::Unknown(TAG_T4_OPTIONS))?
+            .unwrap_or(0);
+        if opts & ccitt_g3::T4_2D != 0 {
+            return Err(Error::Compression(
+                "CCITT Group 3 two-dimensional (T.4 2D)".into(),
+            ));
+        }
+        if opts & ccitt_g3::T4_UNCOMPRESSED != 0 {
+            return Err(Error::Compression("CCITT Group 3 uncompressed mode".into()));
+        }
+    }
+    if dec.find_tag_unsigned::<u32>(Tag::TileWidth)?.is_some() {
+        return Err(Error::Unsupported("tiled CCITT fax TIFF".into()));
+    }
+    let lsb_first = dec.find_tag_unsigned::<u16>(Tag::FillOrder)? == Some(FILL_LSB_FIRST);
+    // CCITT data defaults to WhiteIsZero: a white run is sample 0.
+    let white_is_zero = dec
+        .find_tag_unsigned::<u16>(Tag::PhotometricInterpretation)?
+        .unwrap_or(0)
+        == 0;
+    let per_strip = dec
+        .find_tag_unsigned::<u32>(Tag::RowsPerStrip)?
+        .map_or(h, |r| (r as usize).clamp(1, h.max(1)));
+    let offsets = dec.get_tag_u64_vec(Tag::StripOffsets)?;
+    let counts = dec.get_tag_u64_vec(Tag::StripByteCounts)?;
+    let mut samples = Vec::with_capacity(w * h);
+    for (k, (&at, &len)) in offsets.iter().zip(&counts).enumerate() {
+        let rows_here = per_strip.min(h.saturating_sub(k * per_strip));
+        if rows_here == 0 {
+            break;
+        }
+        let strip = usize::try_from(at)
+            .ok()
+            .zip(usize::try_from(len).ok())
+            .and_then(|(a, l)| bytes.get(a..a.checked_add(l)?))
+            .ok_or_else(|| Error::Unsupported("fax strip lies outside the file".into()))?;
+        samples.extend(ccitt_g3::decode_strip(
+            strip, w, rows_here, rows, lsb_first,
+        )?);
+    }
+    if samples.len() != w * h {
+        return Err(Error::Unsupported("fax TIFF is missing strips".into()));
+    }
+    let mut rgba = Vec::with_capacity(w * h * 4);
+    for s in samples {
+        let g = if (s == 0) == white_is_zero { 255 } else { 0 };
+        rgba.extend_from_slice(&[g, g, g, 255]);
+    }
+    Ok(Image {
+        width: w,
+        height: h,
         rgba,
     })
 }

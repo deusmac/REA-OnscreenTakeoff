@@ -15,11 +15,24 @@ pub enum Error {
     Pdf(#[from] rea_pdf::Error),
     #[error("{0}")]
     Image(#[from] rea_image::Error),
+    #[error("Cannot deskew: {0}.")]
+    Deskew(String),
 }
 
 pub enum PlanSource {
     Pdf(rea_pdf::PlanFile),
     Image(rea_image::ImageFile),
+}
+
+/// Longest side, in pixels, of the PDF render a skew estimate runs on.
+const SKEW_ESTIMATE_PX: f32 = 2000.0;
+
+fn to_raster(img: Image) -> rea_image::Image {
+    rea_image::Image {
+        width: img.width,
+        height: img.height,
+        rgba: img.rgba,
+    }
 }
 
 fn from_raster(img: rea_image::Image) -> Image {
@@ -121,10 +134,10 @@ pub fn turn(img: Image, quarters: u32) -> Image {
 }
 
 impl PlanSource {
-    /// Like `render_region`, with an image plan turned back by `skew_deg` (OST-11-039). A
-    /// PDF page renders square whatever the angle.
-    // shortcut: deskew applies to raster plans only; a scanned PDF page stays as is.
-    // Upgrade by resampling the PDF render when scanned PDFs need it.
+    /// Like `render_region`, with the page turned back by `skew_deg` about its center
+    /// (OST-11-039). An image plan resamples its decoded pixels; a PDF page (a scanned PDF)
+    /// renders the skewed area the region needs at the same scale and resamples that, so
+    /// page points mean the same deskewed points for both kinds.
     #[allow(clippy::too_many_arguments)]
     pub fn render_region_deskewed(
         &self,
@@ -136,11 +149,34 @@ impl PlanSource {
         height: i32,
         skew_deg: f64,
     ) -> Result<Image, Error> {
+        if skew_deg == 0.0 || !skew_deg.is_finite() {
+            return self.render_region(index, scale, x, y, width, height);
+        }
         match self {
-            Self::Image(f) if skew_deg != 0.0 => Ok(from_raster(
+            Self::Image(f) => Ok(from_raster(
                 f.render_region_deskewed(index, scale, x, y, width, height, skew_deg)?,
             )),
-            _ => self.render_region(index, scale, x, y, width, height),
+            Self::Pdf(f) => {
+                let (w, h) = f.page_size(index).ok_or(rea_pdf::Error::NoPage(index))?;
+                let (pw, ph) = (w * scale, h * scale);
+                let center = (f64::from(pw) / 2.0, f64::from(ph) / 2.0);
+                let limit = (pw.round() as i32, ph.round() as i32);
+                let region = (x, y, width, height);
+                let (sx, sy, sw, sh) =
+                    rea_image::deskew::skewed_source_rect(region, center, skew_deg, limit);
+                let src = if sw > 0 && sh > 0 {
+                    to_raster(f.render_region(index, scale, sx, sy, sw, sh)?)
+                } else {
+                    rea_image::Image {
+                        width: 0,
+                        height: 0,
+                        rgba: Vec::new(),
+                    }
+                };
+                rea_image::deskew::deskew_region(&src, (sx, sy), region, center, skew_deg)
+                    .map(from_raster)
+                    .map_err(|e| Error::Deskew(e.to_string()))
+            }
         }
     }
 
@@ -151,6 +187,9 @@ impl PlanSource {
         scale: f32,
         skew_deg: f64,
     ) -> Result<Image, Error> {
+        if skew_deg == 0.0 || !skew_deg.is_finite() {
+            return self.render_page(index, scale);
+        }
         let (w, h) = self
             .page_size(index)
             .ok_or(rea_image::Error::NoPage(index))?;
@@ -158,14 +197,24 @@ impl PlanSource {
         self.render_region_deskewed(index, scale, 0, 0, pw.max(1), ph.max(1), skew_deg)
     }
 
-    /// Estimated skew of an image plan page in degrees (OST-11-039); an error for a PDF
-    /// page or a page with no straight linework.
+    /// Estimated skew of a page in degrees (OST-11-039); an error for a page with no
+    /// straight linework. A PDF page (a scanned PDF) is measured on a low resolution
+    /// render, which is all the estimate's downsampled search uses anyway.
     pub fn estimate_skew(&self, index: usize) -> Result<f64, String> {
-        let Self::Image(f) = self else {
-            return Err("Deskew works on scanned image plans (TIFF, PNG, JPEG) only.".into());
-        };
-        f.estimate_page_skew(index)
-            .map_err(|e| e.to_string())?
-            .map_err(|e| format!("Cannot deskew: {e}."))
+        match self {
+            Self::Image(f) => f
+                .estimate_page_skew(index)
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("Cannot deskew: {e}.")),
+            Self::Pdf(f) => {
+                let (w, h) = f
+                    .page_size(index)
+                    .ok_or_else(|| format!("Page {} does not exist.", index + 1))?;
+                let scale = SKEW_ESTIMATE_PX / w.max(h).max(1.0);
+                let img = f.render_page(index, scale).map_err(|e| e.to_string())?;
+                rea_image::deskew::estimate_skew(&to_raster(img))
+                    .map_err(|e| format!("Cannot deskew: {e}."))
+            }
+        }
     }
 }

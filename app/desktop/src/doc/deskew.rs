@@ -1,5 +1,6 @@
-//! Page deskew for scanned image plans (OST-11-039 to OST-11-041). The angle comes from
-//! `rea_image::deskew::estimate_skew` and is applied when the page is rendered.
+//! Page deskew for scanned plans, image files or scanned PDF pages (OST-11-039 to
+//! OST-11-041). The angle comes from `rea_image::deskew::estimate_skew` and is applied when
+//! the page is rendered (viewer, overlay and print alike).
 //!
 //! Coordinate choice: takeoff is stored in deskewed page points, the points of the page as
 //! shown after deskew. Quantities need no correction and takeoff drawn after a deskew

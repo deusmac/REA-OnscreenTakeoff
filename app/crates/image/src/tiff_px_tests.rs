@@ -15,6 +15,11 @@ struct Spec<'a> {
 /// Writes a classic TIFF with one strip holding `data` as given (already packed or
 /// compressed), the data right after the header and the directory after the data.
 fn build(s: &Spec) -> Vec<u8> {
+    build_with(s, &[])
+}
+
+/// As `build`, with extra one-value SHORT or LONG directory entries `(tag, type, value)`.
+fn build_with(s: &Spec, extra: &[(u16, u16, u32)]) -> Vec<u8> {
     let put16 = |out: &mut Vec<u8>, v: u16| {
         out.extend_from_slice(&if s.big_endian {
             v.to_be_bytes()
@@ -58,6 +63,8 @@ fn build(s: &Spec) -> Vec<u8> {
     if let Some(m) = s.color_map {
         entries.push((320, 3, m.len() as u32, map_at));
     }
+    entries.extend(extra.iter().map(|&(t, ty, v)| (t, ty, 1, v)));
+    entries.sort_by_key(|e| e.0);
     put16(&mut out, entries.len() as u16);
     for (tag, ty, count, value) in entries {
         put16(&mut out, tag);
@@ -173,21 +180,96 @@ fn ccitt_group4_bitonal_decodes() {
     }
 }
 
-#[test]
-fn ccitt_group3_is_a_clear_error() {
-    let file = build(&Spec {
+/// A frame with a dot, as in the Group 4 test, black = true.
+fn fax_pattern(w: usize, h: usize) -> Vec<Vec<bool>> {
+    (0..h)
+        .map(|y| {
+            (0..w)
+                .map(|x| x == 0 || y == 0 || x == w - 1 || y == h - 1 || (x, y) == (w / 2, 2))
+                .collect()
+        })
+        .collect()
+}
+
+/// Encodes rows as modified Huffman: byte aligned rows (compression 2) or each row after an
+/// end-of-line code, with fill bits so every code ends on a byte boundary (compression 3).
+fn fax_encode(rows: &[Vec<bool>], eol: bool) -> Vec<u8> {
+    use fax::{BitWriter, Bits, VecWriter};
+    let mut w = VecWriter::new();
+    for row in rows {
+        if eol {
+            w.write(Bits { data: 0, len: 4 }).unwrap();
+            w.write(Bits { data: 1, len: 12 }).unwrap();
+        }
+        crate::ccitt_g3::tests::encode_row(&mut w, row);
+        if !eol {
+            w.pad();
+        }
+    }
+    w.finish()
+}
+
+fn check_fax(img: &Image, rows: &[Vec<bool>], black_is_one: bool) {
+    for (y, row) in rows.iter().enumerate() {
+        for (x, &b) in row.iter().enumerate() {
+            let want = if b == black_is_one { BLACK } else { WHITE };
+            assert_eq!(px(img, x, y), want, "{x},{y}");
+        }
+    }
+}
+
+fn fax_spec(w: usize, h: usize, compression: u16, photometric: u16, data: &[u8]) -> Spec<'_> {
+    Spec {
         big_endian: false,
-        width: 8,
-        height: 1,
+        width: w as u32,
+        height: h as u32,
         bits: 1,
-        compression: 3,
-        photometric: 0,
-        data: &[0],
+        compression,
+        photometric,
+        data,
         color_map: None,
-    });
+    }
+}
+
+#[test]
+fn ccitt_modified_huffman_decodes() {
+    let rows = fax_pattern(37, 5);
+    let data = fax_encode(&rows, false);
+    let img = decode(&build(&fax_spec(37, 5, 2, 0, &data)), 0).unwrap();
+    check_fax(&img, &rows, true);
+    // BlackIsZero flips the meaning of the runs.
+    let img = decode(&build(&fax_spec(37, 5, 2, 1, &data)), 0).unwrap();
+    check_fax(&img, &rows, false);
+}
+
+#[test]
+fn ccitt_group3_one_dimensional_decodes() {
+    let rows = fax_pattern(70, 6);
+    let data = fax_encode(&rows, true);
+    let img = decode(
+        &build_with(&fax_spec(70, 6, 3, 0, &data), &[(292, 4, 4)]),
+        0,
+    )
+    .unwrap();
+    check_fax(&img, &rows, true);
+    // Same data stored least significant bit first (FillOrder 2).
+    let flipped: Vec<u8> = data.iter().map(|b| b.reverse_bits()).collect();
+    let file = build_with(&fax_spec(70, 6, 3, 0, &flipped), &[(266, 3, 2)]);
+    check_fax(&decode(&file, 0).unwrap(), &rows, true);
+}
+
+#[test]
+fn ccitt_group3_two_dimensional_is_a_clear_error() {
+    let file = build_with(&fax_spec(8, 1, 3, 0, &[0]), &[(292, 4, 1)]);
     let err = decode(&file, 0).unwrap_err();
     assert!(matches!(err, Error::Compression(_)), "{err}");
-    assert!(err.to_string().contains("Group 3"));
+    assert!(err.to_string().contains("two-dimensional"));
+}
+
+#[test]
+fn ccitt_group3_damaged_data_is_an_error() {
+    let err = decode(&build(&fax_spec(8, 2, 3, 0, &[0, 0, 0])), 0).unwrap_err();
+    assert!(err.to_string().contains("CCITT"), "{err}");
 }
 
 /// A 16-entry color map with entry i = (i * 4096, 65535 - i * 4096, 32768) in 16 bit.

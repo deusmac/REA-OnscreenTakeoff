@@ -15,6 +15,7 @@ mod geom;
 mod links;
 mod masters;
 mod masters_ui;
+mod os_print;
 mod page_deskew;
 mod page_turn;
 mod plan;
@@ -639,10 +640,9 @@ impl eframe::App for App {
                         ui.close();
                         self.export_excel();
                     }
-                    if ui
-                        .add_enabled(has, egui::Button::new("Print to PDF..."))
-                        .clicked()
-                    {
+                    let print = ui.add_enabled(has, egui::Button::new("Print..."));
+                    let to_pdf = ui.add_enabled(has, egui::Button::new("Print to PDF..."));
+                    if print.clicked() || to_pdf.clicked() {
                         ui.close();
                         self.print.open = true;
                     }
@@ -1068,7 +1068,13 @@ impl eframe::App for App {
                             base_file_page: file_page,
                             align: ov.align,
                         });
-                        if let Err(e) = o.viewer.refresh_overlay(&ctx, oi, ofp, compare) {
+                        if let Err(e) = o.viewer.refresh_overlay(
+                            &ctx,
+                            oi,
+                            ofp,
+                            o.doc.page_skew_deg(oi),
+                            compare,
+                        ) {
                             failed = Some(e.to_string());
                         }
                         o.viewer.paint_overlay(&painter, view, oi, &ov.align);
