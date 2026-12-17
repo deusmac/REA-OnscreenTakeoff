@@ -5,8 +5,8 @@
 //!
 //! The run-length code tables come from the `fax` crate; the row loop is here because that
 //! crate's Group 3 decoder needs end-of-line codes, which compression 2 never has.
-//! shortcut: two-dimensional T.4 (Group3Options bit 0) is reported as unsupported, upgrade
-//! when a real 2D Group 3 plan turns up (the 2D modes would reuse the Group 4 logic).
+//! Two-dimensional T.4 (Group3Options bit 0) and Group 4 live in `ccitt_2d`, which reuses
+//! the run and end-of-line readers here.
 
 use fax::{maps, BitReader, ByteReader};
 
@@ -74,7 +74,7 @@ pub(crate) fn decode_strip(
 }
 
 /// One run: makeup codes (64 and up) followed by a terminating code (below 64).
-fn run_length(reader: &mut impl BitReader, black: bool) -> Option<u16> {
+pub(crate) fn run_length(reader: &mut impl BitReader, black: bool) -> Option<u16> {
     let mut sum = 0u16;
     loop {
         let n = if black {
@@ -91,7 +91,7 @@ fn run_length(reader: &mut impl BitReader, black: bool) -> Option<u16> {
 
 /// Consumes an end-of-line code (eleven or more zero bits then a one) if one is next. No run
 /// code starts with more than seven zeros, so eleven zeros can only be an end-of-line.
-fn skip_eol(reader: &mut impl BitReader) -> Result<(), Error> {
+pub(crate) fn skip_eol(reader: &mut impl BitReader) -> Result<(), Error> {
     if reader.peek(11) != Some(0) {
         return Ok(());
     }

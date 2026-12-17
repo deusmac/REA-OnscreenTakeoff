@@ -258,12 +258,48 @@ fn ccitt_group3_one_dimensional_decodes() {
     check_fax(&decode(&file, 0).unwrap(), &rows, true);
 }
 
+/// Packs '0' and '1' characters (spaces ignored) most significant bit first.
+fn bit_string(s: &str) -> Vec<u8> {
+    let bits: Vec<bool> = s
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| c == '1')
+        .collect();
+    bits.chunks(8)
+        .map(|c| {
+            c.iter()
+                .enumerate()
+                .fold(0u8, |b, (k, &on)| b | (u8::from(on) << (7 - k)))
+        })
+        .collect()
+}
+
 #[test]
-fn ccitt_group3_two_dimensional_is_a_clear_error() {
-    let file = build_with(&fax_spec(8, 1, 3, 0, &[0]), &[(292, 4, 1)]);
-    let err = decode(&file, 0).unwrap_err();
-    assert!(matches!(err, Error::Compression(_)), "{err}");
-    assert!(err.to_string().contains("two-dimensional"));
+fn ccitt_group3_two_dimensional_decodes() {
+    // A vertical line at x 3 on an 8 pixel row: a one-dimensional first row (EOL + 1), then
+    // two-dimensional rows (EOL + 0) of three V0 codes.
+    let eol = "000000000001";
+    let s = format!("{eol}1 1000 010 1011 {eol}0 111 {eol}0 111");
+    let data = bit_string(&s);
+    let file = build_with(&fax_spec(8, 3, 3, 0, &data), &[(292, 4, 1)]);
+    let img = decode(&file, 0).unwrap();
+    let rows: Vec<Vec<bool>> = (0..3).map(|_| (0..8).map(|x| x == 3).collect()).collect();
+    check_fax(&img, &rows, true);
+}
+
+#[test]
+fn ccitt_group4_fill_order_2_decodes() {
+    // Same vertical line coded as Group 4, bits stored least significant first.
+    let data: Vec<u8> = bit_string("001 1000 010 1 111 111")
+        .iter()
+        .map(|b| b.reverse_bits())
+        .collect();
+    let file = build_with(&fax_spec(8, 3, 4, 0, &data), &[(266, 3, 2)]);
+    let rows: Vec<Vec<bool>> = (0..3).map(|_| (0..8).map(|x| x == 3).collect()).collect();
+    check_fax(&decode(&file, 0).unwrap(), &rows, true);
+    // Uncompressed mode allowed by Group4Options is a clear error.
+    let file = build_with(&fax_spec(8, 3, 4, 0, &data), &[(293, 4, 2)]);
+    assert!(matches!(decode(&file, 0), Err(Error::Compression(_))));
 }
 
 #[test]
