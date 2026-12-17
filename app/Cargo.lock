@@ -2841,6 +2841,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rea-bid"
+version = "0.1.0"
+dependencies = [
+ "calamine",
+ "rea-export",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "rea-core"
 version = "0.1.0"
 dependencies = [
