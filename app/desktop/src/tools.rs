@@ -13,7 +13,9 @@ use crate::geom;
 use crate::viewer::Viewer;
 
 mod attach;
+mod typical;
 pub use attach::paint_attachments;
+pub use typical::paint_typical_markers;
 
 /// Screen pixels within which a click hits a line, a point or a vertex.
 const HIT_PX: f64 = 6.0;
@@ -45,6 +47,8 @@ pub enum Tool {
     /// Click the corners of a hole inside the area takeoff `Id`; double-click or Enter
     /// closes it (OST-06-098).
     Backout(Id),
+    /// Click to place a marker of typical group `Id` (OST-10-038).
+    PlaceMarker(Id),
 }
 
 /// Keys pressed this frame while no text box has focus.
@@ -624,6 +628,7 @@ impl Tools {
                     }
                 }
             }
+            Tool::PlaceMarker(g) => self.handle_marker(doc, page, click, keys, g),
             Tool::AlignOverlay => {
                 if let Some(p) = click {
                     self.points.push(p);

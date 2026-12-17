@@ -18,6 +18,7 @@ mod quantities;
 mod revisions_ui;
 mod summary_ui;
 mod tools;
+mod typical_ui;
 mod viewer;
 
 use std::collections::HashMap;
@@ -695,6 +696,7 @@ impl eframe::App for App {
                         Tool::AlignOverlay => "Align overlay".to_string(),
                         Tool::Zone => "Draw zone".to_string(),
                         Tool::Backout(_) => "Draw backout".to_string(),
+                        Tool::PlaceMarker(g) => o.tools.marker_label(&o.doc, g),
                         Tool::Draw(id) => o.tools.draw_label(&o.doc, id),
                     };
                     ui.separator();
@@ -783,6 +785,9 @@ impl eframe::App for App {
                         });
                     });
                     let page = o.viewer.page;
+                    o.summary_ui
+                        .typical
+                        .show(ui, &mut o.doc, &mut o.tools, page);
                     o.summary_ui.show(ui, &mut o.doc, &o.summary, page);
                 });
         }
@@ -966,6 +971,7 @@ impl eframe::App for App {
                         | Tool::AlignOverlay
                         | Tool::Zone
                         | Tool::Backout(_)
+                        | Tool::PlaceMarker(_)
                 ) && resp.hovered()
                 {
                     ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
@@ -998,6 +1004,7 @@ impl eframe::App for App {
                     .paint_takeoffs(&painter, view, &o.doc, o.tools.selected);
                 o.tools.paint_selection(&painter, &o.viewer, view, &o.doc);
                 tools::paint_attachments(&painter, &o.viewer, view, &o.doc);
+                tools::paint_typical_markers(&painter, &o.viewer, view, &o.doc);
                 o.tools.paint(&painter, &o.viewer, view, &o.doc, hover);
                 o.markup.paint(&painter, &o.viewer, view, &o.doc, hover);
                 o.find.paint(&painter, &o.viewer, view);

@@ -55,18 +55,12 @@ impl Doc {
             .retain(|c, p| live.contains(c) && live.contains(p));
     }
 
-    /// The OST parent uid a takeoff carries into `job()`: set for an attached count, so
-    /// `ost_totals` reads it as an area attachment (codes 12 and 33) or a wall opening
-    /// (OST-05-040, OST-05-023).
-    // shortcut: linear and area attachments keep no parent in the job, because
-    // `ost_totals` drops a linear child from its own total and reads an area child as a
-    // backout; they stay linked for the UI only. Upgrade when the OST rule for those is
-    // studied.
+    /// The OST parent uid a takeoff carries into `job()`: set for every attached child. A
+    /// count is read as an area attachment (codes 12 and 33) or a wall opening; a linear or
+    /// area child carries `job_attachment` so it counts in its own condition and never cuts
+    /// its parent (OST-05-040, OST-05-023).
     pub(super) fn job_parent(&self, t: &Takeoff) -> Option<Id> {
         let parent = self.attached_parent(t.id)?;
-        if !matches!(t.geometry, Geometry::Point(_)) {
-            return None;
-        }
         self.takeoffs.iter().find(|p| p.id == parent)?;
         Some(
             self.ost
@@ -76,9 +70,16 @@ impl Doc {
         )
     }
 
+    /// Whether the takeoff goes into `job()` as a linear or area attachment
+    /// (`OstTakeoff::attachment`).
+    pub(super) fn job_attachment(&self, t: &Takeoff) -> bool {
+        !matches!(t.geometry, Geometry::Point(_)) && self.job_parent(t).is_some()
+    }
+
     /// Attaches `condition` to the takeoff `parent` in one undo step. A count lands at the
     /// middle of the parent's first segment, or the vertex center of an area, and must fit
-    /// there; a linear or area attachment follows the parent's shape. Returns the new id.
+    /// there; a linear or area attachment follows the parent's shape (a linear on an area
+    /// runs its perimeter). Returns the new id.
     pub fn attach_condition(&mut self, parent: Id, condition: Id) -> Result<Id, String> {
         let p = self
             .takeoffs
@@ -136,6 +137,12 @@ impl Doc {
                 })
             }
             (Geometry::Polyline(pts), _) => Geometry::Polyline(pts.clone()),
+            // A linear on an area runs its closed outline (the area's perimeter).
+            (Geometry::Polygon { outer, .. }, ConditionStyle::Linear) => {
+                let mut ring = outer.clone();
+                ring.extend(outer.first().copied());
+                Geometry::Polyline(ring)
+            }
             (Geometry::Polygon { outer, .. }, _) => Geometry::Polygon {
                 outer: outer.clone(),
                 backouts: Vec::new(),
@@ -288,7 +295,7 @@ mod tests {
                 },
             )
             .unwrap();
-        assert!(d.attach_condition(room, lin).is_err()); // linear on an area
+        assert!(d.attach_condition(room, lin).is_ok()); // a linear runs the perimeter
         let dot = d
             .add_takeoff(0, count, Geometry::Point(pt(1.0, 1.0)))
             .unwrap();
@@ -379,6 +386,29 @@ mod tests {
         d.undo();
         assert!(d.attached_parent(light).is_some());
         assert!((qty(&d, 1, 1) - 12.0).abs() < 1e-9);
+    }
+
+    // OST-05-040: a linear on the 4 ft square area runs its 16 LF perimeter and an area on
+    // it counts its own 16 SF; neither changes the area's own results nor cuts it.
+    #[test]
+    fn linear_and_area_attachments_count_in_their_own_condition() {
+        let (mut d, room, _light) = area_with_light();
+        let lin = d.conditions[0].id;
+        let area = d.conditions[1].id;
+        let base_lin = qty(&d, 0, 0);
+        let base_area = qty(&d, 1, 0);
+        let run = d.attach_condition(room, lin).unwrap();
+        assert!(matches!(
+            &d.takeoffs.iter().find(|t| t.id == run).unwrap().geometry,
+            Geometry::Polyline(v) if v.len() == 5
+        ));
+        assert!((qty(&d, 0, 0) - (base_lin + 16.0)).abs() < 1e-9);
+        d.attach_condition(room, area).unwrap();
+        // The area condition: its own 16 SF plus the attached 16 SF, no backout.
+        assert!((qty(&d, 1, 0) - (base_area + 16.0)).abs() < 1e-9);
+        // Codes 12 and 33 of the room still read the one light; the copy adds its own.
+        assert!((qty(&d, 1, 1) - (12.0 + 16.0)).abs() < 1e-9);
+        assert!((qty(&d, 1, 2) - (24.0 + 16.0)).abs() < 1e-9);
     }
 
     #[test]

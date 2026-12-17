@@ -389,6 +389,10 @@ mod tests {
         d.set_page_repeat(2, 4);
         d.add_zone(2, "Core", vec![pt(0.0, 0.0), pt(10.0, 0.0), pt(10.0, 10.0)])
             .unwrap();
+        // Typical groups and markers (OST-10-019, OST-10-043) persist in the same extra.
+        let g = d.make_typical_group(&[d.takeoffs[0].id], "Unit A").unwrap();
+        let m = d.place_typical_marker(g, 0, pt(5.0, 5.0)).unwrap();
+        d.set_marker_count(m, 2);
         save(&mut d, &path, None).unwrap();
         let r = open_reaproj(&path).unwrap();
         assert_eq!(r.typicals, d.typicals);

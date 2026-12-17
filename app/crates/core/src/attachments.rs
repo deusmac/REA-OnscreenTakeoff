@@ -6,6 +6,11 @@
 //! fit along its segment or sit fully inside its parent area, and never on a curved
 //! segment (OST-06-107, OST-06-108).
 //!
+//! Linear and area attachments are takeoff of their own condition that follow a parent: a
+//! linear on a linear or along an area perimeter, an area on an area. In the totals they
+//! count at full quantity in their own condition and never cut their parent
+//! (`ost_totals::OstTakeoff::attachment`); only count attachments feed codes 12 and 33.
+//!
 //! Area results that read attachments (docs/spec/ost-features.md 7.3, OST-05-023):
 //! - code 12, Area minus attachments = (A - BA) * slope - AA
 //! - code 33, Perimeter plus attachments = P + BL + AL
@@ -139,11 +144,13 @@ pub fn check_in_area(
 }
 
 /// Which parent styles a child style may attach to: counts go on linears or areas; linear
-/// attachments only on linears, area attachments only on areas (OST-05-040).
+/// attachments on linears or along an area's perimeter, area attachments only on areas
+/// (OST-05-040). Linear on an area perimeter has no ledger ID yet: our extension, for trim
+/// and base runs that follow a room outline.
 pub fn can_attach(child: ConditionStyle, parent: ConditionStyle) -> Result<(), AttachError> {
     use ConditionStyle::*;
     match (child, parent) {
-        (Count, Linear | Area) | (Linear, Linear) | (Area, Area) => Ok(()),
+        (Count, Linear | Area) | (Linear, Linear | Area) | (Area, Area) => Ok(()),
         _ => Err(AttachError::WrongParent { child, parent }),
     }
 }
@@ -255,7 +262,8 @@ mod tests {
         assert!(can_attach(Count, Linear).is_ok());
         assert!(can_attach(Count, Area).is_ok());
         assert!(can_attach(Linear, Linear).is_ok());
-        assert!(can_attach(Linear, Area).is_err());
+        assert!(can_attach(Linear, Area).is_ok());
+        assert!(can_attach(Count, Count).is_err());
         assert!(can_attach(Area, Linear).is_err());
         assert!(can_attach(Area, Count).is_err());
     }

@@ -253,6 +253,7 @@ struct Snapshot {
 
 mod attach;
 mod rotation;
+mod typical_groups;
 
 pub struct Doc {
     pub project: Project,
@@ -449,6 +450,7 @@ impl Doc {
             self.checkpoint();
             self.takeoffs.retain(|t| !ids.contains(&t.id));
             self.prune_attachments();
+            self.prune_typical_groups();
         }
         n
     }
@@ -701,6 +703,7 @@ impl Doc {
         self.conditions.retain(|c| c.id != id);
         self.takeoffs.retain(|t| t.condition_id != id);
         self.prune_attachments();
+        self.prune_typical_groups();
     }
 
     /// Checks a condition before it is stored: name, unique number, finite sizes.
@@ -798,6 +801,7 @@ impl Doc {
                     area: t.bid_area_id,
                     negative: t.negative,
                     parent: self.job_parent(t),
+                    attachment: self.job_attachment(t),
                     ..Default::default()
                 },
             };
@@ -821,6 +825,7 @@ impl Doc {
                             uid: next_backout_uid,
                             parent: Some(base.uid),
                             typ_group: None,
+                            attachment: false,
                             position: ring.iter().flat_map(|p| [p.x * s, p.y * s]).collect(),
                             ..base.clone()
                         });
@@ -859,7 +864,8 @@ impl Doc {
     /// the roll-up rejects falls back to plain totals; `zone_summary` reports the error.
     pub fn summary(&self) -> Vec<SummaryRow> {
         let job = self.job();
-        match rollup::condition_totals(&job, &self.typicals.page_repeats) {
+        let groups = self.group_specs();
+        match rollup::condition_totals_with(&job, &self.typicals.page_repeats, &groups) {
             Ok(t) => quantities::summary_from(&self.conditions, &job, &t),
             Err(_) => quantities::summary(&self.conditions, &job),
         }
@@ -889,7 +895,8 @@ impl Doc {
             .iter()
             .filter_map(|z| Some(RealZone::from_page(z, *scales.get(&z.page_id)?)))
             .collect();
-        let rows = rollup::zone_breakdown(&job, &self.typicals.page_repeats, &zones)
+        let groups = self.group_specs();
+        let rows = rollup::zone_breakdown_with(&job, &self.typicals.page_repeats, &zones, &groups)
             .map_err(|e| e.to_string())?;
         Ok(quantities::zone_summary(&self.conditions, &job, &rows))
     }
