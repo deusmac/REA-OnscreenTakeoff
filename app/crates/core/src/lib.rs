@@ -3,12 +3,14 @@
 //! Formulas cite ledger IDs from `docs/study/` (for example OST-01-038).
 
 pub mod area;
+pub mod backout;
 pub mod count;
 pub mod edit;
 pub mod estimate_tab;
 pub mod linear;
 pub mod model;
 pub mod ost_totals;
+pub mod point_snap;
 pub mod revisions;
 pub mod rollup;
 pub mod scale;

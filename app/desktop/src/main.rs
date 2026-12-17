@@ -610,6 +610,7 @@ impl eframe::App for App {
                         Tool::Calibrate => "Calibrate".to_string(),
                         Tool::AlignOverlay => "Align overlay".to_string(),
                         Tool::Zone => "Draw zone".to_string(),
+                        Tool::Backout(_) => "Draw backout".to_string(),
                         Tool::Draw(id) => o
                             .doc
                             .condition(id)
@@ -777,6 +778,8 @@ impl eframe::App for App {
                                 copy: i.events.iter().any(|e| matches!(e, egui::Event::Copy)),
                                 paste: i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))),
                                 rotate: i.modifiers.command && i.key_pressed(egui::Key::R),
+                                backout: none && i.key_pressed(egui::Key::B),
+                                snap_toggle: none && i.key_pressed(egui::Key::S),
                             },
                             none && i.key_pressed(egui::Key::V),
                         )
@@ -844,7 +847,11 @@ impl eframe::App for App {
                 );
                 if matches!(
                     o.tools.tool,
-                    Tool::Draw(_) | Tool::Calibrate | Tool::AlignOverlay | Tool::Zone
+                    Tool::Draw(_)
+                        | Tool::Calibrate
+                        | Tool::AlignOverlay
+                        | Tool::Zone
+                        | Tool::Backout(_)
                 ) && resp.hovered()
                 {
                     ctx.set_cursor_icon(egui::CursorIcon::Crosshair);

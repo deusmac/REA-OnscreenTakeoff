@@ -375,12 +375,20 @@ fn shape(painter: &egui::Painter, g: &Geometry, pos: impl Fn(&Point) -> Pos2, st
         Geometry::Polyline(v) => {
             painter.line(v.iter().map(pos).collect(), stroke);
         }
-        Geometry::Polygon { outer, .. } => {
-            let mut ring: Vec<Pos2> = outer.iter().map(pos).collect();
+        Geometry::Polygon { outer, backouts } => {
+            let mut ring: Vec<Pos2> = outer.iter().map(&pos).collect();
             if let Some(first) = ring.first().copied() {
                 ring.push(first);
             }
             painter.line(ring, stroke);
+            // Backouts dashed so a hole reads apart from the outline (OST-06-098).
+            for b in backouts {
+                let mut hole: Vec<Pos2> = b.iter().map(&pos).collect();
+                if let Some(first) = hole.first().copied() {
+                    hole.push(first);
+                }
+                painter.extend(egui::Shape::dashed_line(&hole, stroke, 6.0, 4.0));
+            }
         }
         Geometry::Point(p) => {
             painter.circle_filled(pos(p), stroke.width + 3.0, stroke.color);

@@ -4,6 +4,7 @@
 
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 use rea_core::model::{ConditionStyle, Geometry, Id, Point, Takeoff};
+use rea_core::point_snap::{snap_to_geometry, SnapHit, SnapKind};
 use rea_core::snap::{snap_point, DEFAULT_SHIFT_SNAP_DEGREES, DEFAULT_SNAP_DEGREES};
 use rea_core::units::format_feet_inches;
 
@@ -25,6 +26,10 @@ const NUDGE_SHIFT_PX: f64 = 10.0;
 // paste" yet.
 const PASTE_STEP_PX: f64 = 20.0;
 
+/// Screen pixels within which point snap pulls the cursor onto existing takeoff. no ledger
+/// ID yet: OST gives no point snap radius.
+const SNAP_PX: f64 = 10.0;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
     Select,
@@ -34,6 +39,9 @@ pub enum Tool {
     AlignOverlay,
     /// Click the vertices of a zone outline, double-click or Enter to close (OST-07-015).
     Zone,
+    /// Click the corners of a hole inside the area takeoff `Id`; double-click or Enter
+    /// closes it (OST-06-098).
+    Backout(Id),
 }
 
 /// Keys pressed this frame while no text box has focus.
@@ -49,6 +57,12 @@ pub struct Keys {
     pub copy: bool,
     pub paste: bool,
     pub rotate: bool,
+    /// B: draw a backout inside the selected area (OST-06-098).
+    // shortcut: B key instead of the OST Backout toolbar button.
+    pub backout: bool,
+    /// S: toggle point snap on and off.
+    // shortcut: S key; no ledger ID for a point snap toggle yet.
+    pub snap_toggle: bool,
 }
 
 pub struct Tools {
@@ -86,6 +100,11 @@ pub struct Tools {
     pub snap_degrees_shift: f64,
     /// Shift held this frame.
     shift: bool,
+    /// Point snap onto vertices, midpoints and lines of takeoff on the page (S toggles).
+    pub point_snap: bool,
+    /// Point snap radius in page units and the page shown, refreshed every frame.
+    snap_radius: f64,
+    snap_page: Option<Id>,
 }
 
 impl Default for Tools {
@@ -109,6 +128,9 @@ impl Default for Tools {
             snap_degrees: DEFAULT_SNAP_DEGREES,
             snap_degrees_shift: DEFAULT_SHIFT_SNAP_DEGREES,
             shift: false,
+            point_snap: true,
+            snap_radius: 0.0,
+            snap_page: None,
         }
     }
 }
@@ -156,6 +178,40 @@ impl Tools {
         let ring = std::mem::take(&mut self.points);
         self.zone_drawn = Some((page_id, ring));
         self.set(Tool::Select);
+    }
+
+    /// Arms the backout tool on the selected area takeoff (OST-06-098).
+    fn start_backout(&mut self, doc: &Doc) {
+        let area = self.selected.and_then(|id| {
+            let t = doc.takeoffs.iter().find(|t| t.id == id)?;
+            matches!(t.geometry, Geometry::Polygon { .. }).then_some(id)
+        });
+        match area {
+            Some(id) => {
+                self.set(Tool::Backout(id));
+                self.message = None;
+            }
+            None => self.message = Some("Select one area takeoff, then press B.".into()),
+        }
+    }
+
+    /// Closes the backout in progress and adds it to its area (OST-06-098).
+    fn finish_backout(&mut self, doc: &mut Doc, area: Id) {
+        if self.points.is_empty() {
+            return;
+        }
+        if self.points.len() < 3 {
+            self.message = Some("A backout needs at least 3 points.".into());
+            return;
+        }
+        let ring = std::mem::take(&mut self.points);
+        match doc.add_backout(area, ring) {
+            Ok(()) => {
+                self.set(Tool::Select);
+                self.selected = Some(area);
+            }
+            Err(e) => self.message = Some(e),
+        }
     }
 
     pub fn set(&mut self, tool: Tool) {
@@ -345,25 +401,55 @@ impl Tools {
     }
 
     /// Where the next vertex goes for a cursor at `p` (OST-06-072, OST-06-087).
+    /// A point snap hit wins over the angle snap.
     fn constrain(&self, doc: &Doc, p: Point) -> Point {
-        let style = self.drawing(doc).map(|d| d.1);
+        if let Some(hit) = self.point_hit(doc, p) {
+            return hit.point;
+        }
+        let style = match self.tool {
+            Tool::Backout(_) => Some(ConditionStyle::Area),
+            _ => self.drawing(doc).map(|d| d.1),
+        };
         next_vertex(&self.points, style, p, self.snap_degrees_now())
+    }
+
+    /// Point snap for a cursor at `p` while drawing takeoff or a backout: onto takeoff on
+    /// the page shown and the shape in progress.
+    fn point_hit(&self, doc: &Doc, p: Point) -> Option<SnapHit> {
+        let drawing = matches!(self.tool, Tool::Backout(_)) || self.drawing(doc).is_some();
+        if !self.point_snap || !drawing || self.snap_page.is_none() {
+            return None;
+        }
+        let progress = Geometry::Polyline(self.points.clone());
+        let on_page = doc
+            .takeoffs
+            .iter()
+            .filter(|t| Some(t.page_id) == self.snap_page)
+            .map(|t| &t.geometry);
+        snap_to_geometry(p, on_page.chain([&progress]), self.snap_radius)
+            .ok()
+            .flatten()
     }
 
     /// Status bar hint on the snap angle while a linear or area takeoff is drawn.
     pub fn snap_text(&self, doc: &Doc) -> Option<String> {
         match self.drawing(doc)?.1 {
             ConditionStyle::Linear | ConditionStyle::Area => {}
-            ConditionStyle::Count => return None,
+            ConditionStyle::Count => {
+                let point = if self.point_snap { "on" } else { "off" };
+                return Some(format!("Point snap {point} (S)"));
+            }
         }
         let deg = self.snap_degrees_now();
-        Some(if deg == 0.0 {
+        let angle = if deg == 0.0 {
             "Angle free".to_string()
         } else if self.shift {
             format!("Snap {deg} deg")
         } else {
             format!("Snap {deg} deg, hold Shift for free angle")
-        })
+        };
+        let point = if self.point_snap { "on" } else { "off" };
+        Some(format!("{angle}   Point snap {point} (S)"))
     }
 
     /// Ends the shape in progress and stores it.
@@ -400,6 +486,11 @@ impl Tools {
         let page = viewer.page;
         self.shift = resp.ctx.input(|i| i.modifiers.shift);
         let tol = HIT_PX / viewer.zoom as f64;
+        self.snap_radius = SNAP_PX / viewer.zoom as f64;
+        self.snap_page = doc.pages.get(page).map(|p| p.id);
+        if keys.snap_toggle {
+            self.point_snap = !self.point_snap;
+        }
         let at = |p: Pos2| viewer.to_page(view, p);
         let click = resp
             .clicked_by(egui::PointerButton::Primary)
@@ -435,6 +526,31 @@ impl Tools {
                 }
                 if keys.enter {
                     self.finish(doc, page);
+                }
+                if keys.backspace {
+                    self.points.pop();
+                }
+                if keys.escape {
+                    if self.points.is_empty() {
+                        self.set(Tool::Select);
+                    } else {
+                        self.points.clear();
+                    }
+                }
+            }
+            Tool::Backout(area) => {
+                if double || keys.enter {
+                    self.finish_backout(doc, area);
+                } else if let Some(p) = click {
+                    let p = self.constrain(doc, p);
+                    self.message = None;
+                    if self
+                        .points
+                        .last()
+                        .is_none_or(|q| (q.x - p.x).hypot(q.y - p.y) > tol)
+                    {
+                        self.points.push(p);
+                    }
                 }
                 if keys.backspace {
                     self.points.pop();
@@ -603,6 +719,9 @@ impl Tools {
                 } else if let Some(p) = click {
                     self.click_select(on_page(doc, p, None), add);
                 }
+                if keys.backout {
+                    self.start_backout(doc);
+                }
                 if keys.delete {
                     let ids = self.selected_ids(doc, page);
                     doc.delete_takeoffs(&ids);
@@ -650,6 +769,31 @@ impl Tools {
         doc: &Doc,
         hover: Option<Pos2>,
     ) {
+        // Point snap marker: a square on a vertex, a diamond-ish small square on a
+        // midpoint, a circle on a line.
+        if let Some(hit) = hover.and_then(|h| self.point_hit(doc, viewer.to_page(view, h))) {
+            let c = viewer.to_screen(view, hit.point);
+            let stroke = Stroke::new(1.5, Color32::from_rgb(0, 160, 255));
+            match hit.kind {
+                SnapKind::Vertex => painter.rect_stroke(
+                    Rect::from_center_size(c, Vec2::splat(10.0)),
+                    0.0,
+                    stroke,
+                    egui::StrokeKind::Middle,
+                ),
+                SnapKind::Midpoint => painter.add(egui::Shape::convex_polygon(
+                    vec![
+                        c + Vec2::new(0.0, -6.0),
+                        c + Vec2::new(6.0, 0.0),
+                        c + Vec2::new(0.0, 6.0),
+                        c + Vec2::new(-6.0, 0.0),
+                    ],
+                    Color32::TRANSPARENT,
+                    stroke,
+                )),
+                SnapKind::OnLine => painter.circle_stroke(c, 5.0, stroke),
+            };
+        }
         if self.points.is_empty() {
             return;
         }
@@ -667,7 +811,7 @@ impl Tools {
         line.extend(
             hover.map(|h| viewer.to_screen(view, self.constrain(doc, viewer.to_page(view, h)))),
         );
-        let closing = (self.tool == Tool::Zone
+        let closing = (matches!(self.tool, Tool::Zone | Tool::Backout(_))
             || matches!(self.drawing(doc), Some((_, ConditionStyle::Area))))
             && line.len() > 2;
         if closing {
@@ -696,6 +840,10 @@ impl Tools {
             .as_ref()
             .map(|s| s.real_per_page_unit);
         match (self.tool, scale) {
+            (Tool::Backout(_), _) => Some(format!(
+                "Backout: {} points, double-click or Enter to close, Esc to cancel",
+                self.points.len()
+            )),
             (Tool::Zone, _) => Some(format!(
                 "Zone: {} points, double-click or Enter to close, Esc to cancel",
                 self.points.len()
