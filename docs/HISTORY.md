@@ -14,6 +14,10 @@ Newest entry on top. Older entries are never deleted.
 - Verified on Linux: fmt, clippy -D warnings, `cargo test --workspace --exclude rea-pdf`:
   204 passed, 0 failed, 5 ignored. UI not run on screen (no display). rea-pdf needs Windows.
 - Two desktop tests that need a Windows drive letter are now ignored off Windows only.
+- Later rounds the same day: Bid editing tabs, .qbp import, alternates, change orders, schedule
+  of values, proposal sheet, zone tool and grouping, page repeats, overlays, replace sheet,
+  revision delta, multi-select and edit, backouts, point snap, annotations, named views,
+  attachment rules (codes 12, 33), image and TIFF plans. 310 passed, 0 failed, 5 ignored.
 
 ### 2026-11-16 - CLAUDE.md rewrite
 - CLAUDE.md cut from 335 to under 200 lines. The old changelog (section 9) is below, unchanged.
