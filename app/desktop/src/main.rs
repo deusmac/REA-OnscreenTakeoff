@@ -8,6 +8,7 @@ mod excel;
 mod geom;
 mod project;
 mod quantities;
+mod revisions_ui;
 mod tools;
 mod viewer;
 
@@ -85,6 +86,7 @@ struct Open {
     tab: Tab,
     scale_all: bool,
     calibration: Option<Calibration>,
+    revs: revisions_ui::RevisionsUi,
 }
 
 #[derive(Default)]
@@ -163,6 +165,7 @@ impl App {
                     tab: Tab::Conditions,
                     scale_all: false,
                     calibration: None,
+                    revs: Default::default(),
                 });
             }
             Ok(_) => self.error = Some(format!("{} has no pages", path.display())),
@@ -364,6 +367,12 @@ impl Open {
                 .clicked()
             {
                 self.tools.set(Tool::Calibrate);
+            }
+            ui.separator();
+            let page = self.viewer.page;
+            self.revs.controls(ui, &mut self.doc, &mut self.tools, page);
+            if let Some(m) = self.revs.message.take() {
+                self.tools.message = Some(m);
             }
             ui.separator();
             if ui
@@ -583,6 +592,7 @@ impl eframe::App for App {
                     let tool = match o.tools.tool {
                         Tool::Select => "Select".to_string(),
                         Tool::Calibrate => "Calibrate".to_string(),
+                        Tool::AlignOverlay => "Align overlay".to_string(),
                         Tool::Draw(id) => o
                             .doc
                             .condition(id)
@@ -830,7 +840,11 @@ impl eframe::App for App {
                     o.viewer.page,
                     hover.map(|h| o.viewer.to_page(view, h)),
                 );
-                if matches!(o.tools.tool, Tool::Draw(_) | Tool::Calibrate) && resp.hovered() {
+                if matches!(
+                    o.tools.tool,
+                    Tool::Draw(_) | Tool::Calibrate | Tool::AlignOverlay
+                ) && resp.hovered()
+                {
                     ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
                 }
 
@@ -840,6 +854,20 @@ impl eframe::App for App {
                 }
                 let painter = ui.painter_at(view);
                 o.viewer.paint_plan(&painter, view);
+                if let Some(ov) = o
+                    .doc
+                    .overlay(o.viewer.page)
+                    .copied()
+                    .filter(|ov| ov.visible)
+                {
+                    if let Some(oi) = o.doc.pages.iter().position(|p| p.id == ov.page_id) {
+                        let ofp = o.doc.pages[oi].file_page_index as usize;
+                        if let Err(e) = o.viewer.refresh_overlay(&ctx, oi, ofp) {
+                            failed = Some(e.to_string());
+                        }
+                        o.viewer.paint_overlay(&painter, view, oi, &ov.align);
+                    }
+                }
                 o.viewer
                     .paint_takeoffs(&painter, view, &o.doc, o.tools.selected);
                 o.tools.paint(&painter, &o.viewer, view, &o.doc, hover);
@@ -854,6 +882,8 @@ impl eframe::App for App {
         if let Some(o) = &mut self.open {
             o.conds.windows(&ctx, &mut o.doc, &mut o.tools);
             o.calibration_dialog(&ctx);
+            let page = o.viewer.page;
+            o.revs.window(&ctx, &o.doc, page);
         }
         self.unsaved_prompt(&ctx);
     }

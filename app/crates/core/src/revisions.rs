@@ -71,6 +71,29 @@ impl Similarity {
         }
     }
 
+    /// The transform that undoes this one, `None` for a zero or non-finite scale.
+    /// OST-11-059 (used to turn a click on the aligned overlay back into overlay points).
+    pub fn inverse(&self) -> Option<Similarity> {
+        if !(self.scale.is_finite() && self.scale.abs() > COINCIDENT_EPS) {
+            return None;
+        }
+        let back = Similarity {
+            scale: 1.0 / self.scale,
+            rotation: -self.rotation,
+            tx: 0.0,
+            ty: 0.0,
+        };
+        let t = back.apply(Point {
+            x: self.tx,
+            y: self.ty,
+        });
+        Some(Similarity {
+            tx: -t.x,
+            ty: -t.y,
+            ..back
+        })
+    }
+
     /// Map every point of a geometry. OST-11-059.
     pub fn apply_geometry(&self, g: &Geometry) -> Geometry {
         let map = |pts: &[Point]| pts.iter().map(|p| self.apply(*p)).collect::<Vec<_>>();
@@ -311,6 +334,25 @@ mod tests {
             negative: false,
             geometry,
         }
+    }
+
+    // OST-11-059
+    #[test]
+    fn inverse_round_trips() {
+        let t = align_two_point(
+            [p(100.0, 50.0), p(300.0, 50.0)],
+            [p(20.0, 30.0), p(20.0, 430.0)],
+        )
+        .unwrap();
+        let inv = t.inverse().unwrap();
+        for q in [p(0.0, 0.0), p(12.5, -7.0), p(300.0, 50.0)] {
+            assert!(close(inv.apply(t.apply(q)), q));
+        }
+        let zero = Similarity {
+            scale: 0.0,
+            ..Similarity::IDENTITY
+        };
+        assert!(zero.inverse().is_none());
     }
 
     // OST-11-059

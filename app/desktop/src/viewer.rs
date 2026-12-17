@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 use rea_core::model::{Geometry, Id, Page, Point};
+use rea_core::revisions::Similarity;
 use rea_pdf::{Image, PlanFile};
 
 use crate::doc::Doc;
@@ -37,6 +38,8 @@ pub struct Viewer {
     pub last_input: Instant,
     base: Option<Shown>,
     detail: Option<Shown>,
+    /// Low-detail render of the overlay page, recolored (see `overlay_tint`).
+    overlay: Option<Shown>,
     pub last_render_ms: u128,
 }
 
@@ -100,6 +103,7 @@ impl Viewer {
             last_input: Instant::now(),
             base: None,
             detail: None,
+            overlay: None,
             last_render_ms: 0,
         }
     }
@@ -215,6 +219,70 @@ impl Viewer {
         Ok(())
     }
 
+    /// Renders the overlay page (project page index `page`) once, at the low-detail size.
+    // shortcut: overlay is the low-detail whole-page image only, no sharp zoomed render;
+    // add a detail pass like `refresh` if overlays look soft at high zoom.
+    pub fn refresh_overlay(
+        &mut self,
+        ctx: &egui::Context,
+        page: usize,
+        file_page: usize,
+    ) -> Result<(), rea_pdf::Error> {
+        if self.overlay.as_ref().is_some_and(|o| o.page == page) {
+            return Ok(());
+        }
+        let Some(fi) = self.page_file.get(page).copied().flatten() else {
+            self.overlay = None;
+            return Ok(());
+        };
+        let size = self.sizes.get(page).copied().unwrap_or(Vec2::splat(1.0));
+        let scale = BASE_PX / size.x.max(size.y);
+        let mut img = self.files[fi].render_page(file_page, scale)?;
+        overlay_tint(&mut img.rgba);
+        self.overlay = Some(Shown {
+            tex: Self::upload(ctx, "overlay", img),
+            page,
+            scale,
+            area: Rect::from_min_size(Pos2::ZERO, size),
+        });
+        Ok(())
+    }
+
+    /// Draws the overlay page over the plan through its alignment (overlay page points to
+    /// base page points). OST-11-049 to OST-11-063.
+    pub fn paint_overlay(
+        &self,
+        painter: &egui::Painter,
+        view: Rect,
+        page: usize,
+        align: &Similarity,
+    ) {
+        let Some(o) = self.overlay.as_ref().filter(|o| o.page == page) else {
+            return;
+        };
+        let corners = [
+            (o.area.left_top(), Pos2::new(0.0, 0.0)),
+            (o.area.right_top(), Pos2::new(1.0, 0.0)),
+            (o.area.right_bottom(), Pos2::new(1.0, 1.0)),
+            (o.area.left_bottom(), Pos2::new(0.0, 1.0)),
+        ];
+        let mut mesh = egui::Mesh::with_texture(o.tex.id());
+        for (p, uv) in corners {
+            let q = align.apply(Point {
+                x: p.x as f64,
+                y: p.y as f64,
+            });
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: self.to_screen(view, q),
+                uv,
+                color: Color32::WHITE,
+            });
+        }
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        painter.add(egui::Shape::mesh(mesh));
+    }
+
     pub fn paint_plan(&self, painter: &egui::Painter, view: Rect) {
         let origin = view.min + self.offset;
         let to_screen = |r: Rect| {
@@ -284,6 +352,21 @@ impl Viewer {
                 );
             }
         }
+    }
+}
+
+/// Overlay colors (OST-11-049: content only on the overlay shows blue): dark ink becomes
+/// blue, paper becomes transparent, so the base page shows through.
+// shortcut: the spec also shows base-only content red; the base page keeps its own colors
+// until the base render gets a matching red pass.
+fn overlay_tint(rgba: &mut [u8]) {
+    for px in rgba.chunks_exact_mut(4) {
+        let lum = (u16::from(px[0]) * 3 + u16::from(px[1]) * 6 + u16::from(px[2])) / 10;
+        let ink = 255 - lum.min(255) as u8;
+        px[0] = 0;
+        px[1] = 90;
+        px[2] = 255;
+        px[3] = ((u16::from(ink) * u16::from(px[3])) / 255) as u8;
     }
 }
 
