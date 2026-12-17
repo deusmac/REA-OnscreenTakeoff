@@ -42,7 +42,7 @@ External services: none. No network, no keys.
 | `app/crates/quickbid` | `.qbp` reader (model, parse, attrs, summary) | Pricing math (not built) |
 | `app/crates/pdf` | Pdfium wrapper (`PlanFile`, render page, render region) | Anything else |
 | `app/crates/store` | `.reaproj` SQLite, `SCHEMA_VERSION` and `migrate` | UI state |
-| `app/crates/export` | Summary grid to `.xlsx` (not wired into the UI yet) | |
+| `app/crates/export` | Summary grid and multi-sheet books to `.xlsx` (Summary export wired in `desktop/src/excel.rs`) | |
 | `app/desktop/src` | egui app: main, doc, geom, project, tools, viewer, conditions_ui, quantities | Quantity rules (go in core) |
 | `app/vendor/pdfium` | Bundled `pdfium.dll`, LICENSE, VERSION (tracked in git) | |
 | `tools/` | `ost-answer-key.ps1` (exports an OST .mdb copy to CSV for the parity test) | |
@@ -184,9 +184,9 @@ Data and systems:
 
 ## 11. Status
 Phase 1 nearly done: M0 to M4 built; OST quantity rules match 99.82% of 46,173 stored quantities;
-OST (37 of 38 .osp) and QuickBid (17 of 17 .qbp) readers work. Not built: Excel export button, QuickBid
-pricing math (BidTotal, markups), TIFF pages, backouts drawing, snap, multi-select, attachments (codes 12, 33),
+OST (37 of 38 .osp) and QuickBid (17 of 17 .qbp) readers work. Not built: QuickBid
+pricing math (BidTotal, markups), TIFF pages, backouts drawing, snap (only the 15 degree angle snap is built), multi-select, attachments (codes 12, 33),
 Round Quantity on linear, typical page repeats.
-Open problem: `.reaproj` OST round trip test fails (Traps 3). Next: fix it, Pantheon integration, Excel button, QuickBid pricing.
+Open problem: `.reaproj` OST round trip test fails (Traps 3). Next: fix it, Pantheon integration, QuickBid pricing.
 JC owes: one reference export of a real job (OST Summary and Estimate, QuickBid bid summary) into `reference/`.
 Untracked `AGENTS.md` in the repo root is an older copy of this file; do not rely on it. Full log: `docs/HISTORY.md`.
