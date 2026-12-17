@@ -145,6 +145,114 @@ pub fn rotate(geometry: &Geometry, center: Point, degrees: f64) -> Result<Geomet
     }))
 }
 
+/// Lower-left and upper-right corners of the box around every vertex of `shapes`
+/// (backouts included), or `None` when there are no vertices. The rotate center of a
+/// selection is this box's middle (OST-09-035: rotate selection about a shared center).
+pub fn bounds<'a>(shapes: impl IntoIterator<Item = &'a Geometry>) -> Option<(Point, Point)> {
+    let mut b: Option<(Point, Point)> = None;
+    for g in shapes {
+        let rings: Vec<&[Point]> = match g {
+            Geometry::Polyline(v) => vec![v],
+            Geometry::Polygon { outer, backouts } => std::iter::once(outer.as_slice())
+                .chain(backouts.iter().map(Vec::as_slice))
+                .collect(),
+            Geometry::Point(q) => vec![std::slice::from_ref(q)],
+        };
+        for &q in rings.into_iter().flatten() {
+            let (lo, hi) = b.get_or_insert((q, q));
+            lo.x = lo.x.min(q.x);
+            lo.y = lo.y.min(q.y);
+            hi.x = hi.x.max(q.x);
+            hi.y = hi.y.max(q.y);
+        }
+    }
+    b
+}
+
+/// Middle of [`bounds`].
+pub fn center<'a>(shapes: impl IntoIterator<Item = &'a Geometry>) -> Option<Point> {
+    bounds(shapes).map(|(lo, hi)| Point {
+        x: (lo.x + hi.x) / 2.0,
+        y: (lo.y + hi.y) / 2.0,
+    })
+}
+
+/// Does segment `a`-`b` touch the box `lo`-`hi` (Liang-Barsky clip)?
+fn segment_touches_box(a: Point, b: Point, lo: Point, hi: Point) -> bool {
+    let (dx, dy) = (b.x - a.x, b.y - a.y);
+    let (mut t0, mut t1) = (0.0_f64, 1.0_f64);
+    for (p, q) in [
+        (-dx, a.x - lo.x),
+        (dx, hi.x - a.x),
+        (-dy, a.y - lo.y),
+        (dy, hi.y - a.y),
+    ] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return false;
+            }
+        } else {
+            let r = q / p;
+            if p < 0.0 {
+                t0 = t0.max(r);
+            } else {
+                t1 = t1.min(r);
+            }
+        }
+    }
+    t0 <= t1
+}
+
+fn inside_ring(p: Point, ring: &[Point]) -> bool {
+    let mut inside = false;
+    let n = ring.len();
+    for i in 0..n {
+        let (a, b) = (ring[i], ring[(i + n - 1) % n]);
+        if (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+/// Rope (box) select test (OST-09-001 to OST-09-003: rope select in "touching" mode, the
+/// default, or "inclusive" mode). `a` and `b` are any two opposite corners. Inclusive
+/// needs every outline vertex inside the box; touching also takes a shape whose edge
+/// crosses the box or an area that holds the whole box.
+// shortcut: a rectangle rope only; OST's rope may be a free polygon. Upgrade when a
+// polygon rope is wanted.
+pub fn in_box(geometry: &Geometry, a: Point, b: Point, touching: bool) -> bool {
+    let lo = Point {
+        x: a.x.min(b.x),
+        y: a.y.min(b.y),
+    };
+    let hi = Point {
+        x: a.x.max(b.x),
+        y: a.y.max(b.y),
+    };
+    let inside = |q: &Point| q.x >= lo.x && q.x <= hi.x && q.y >= lo.y && q.y <= hi.y;
+    let (outline, closed): (&[Point], bool) = match geometry {
+        Geometry::Polyline(v) => (v, false),
+        Geometry::Polygon { outer, .. } => (outer, true),
+        Geometry::Point(p) => (std::slice::from_ref(p), false),
+    };
+    if outline.is_empty() {
+        return false;
+    }
+    if !touching {
+        return outline.iter().all(inside);
+    }
+    if outline.iter().any(inside) {
+        return true;
+    }
+    let n = outline.len();
+    let segs = if closed { n } else { n.saturating_sub(1) };
+    if (0..segs).any(|i| segment_touches_box(outline[i], outline[(i + 1) % n], lo, hi)) {
+        return true;
+    }
+    closed && n > 2 && inside_ring(lo, outline)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,6 +361,39 @@ mod tests {
         for (a, b) in full.iter().zip(&pts) {
             assert!(close(*a, *b));
         }
+    }
+
+    // OST-09-001
+    #[test]
+    fn box_select_touching_and_inclusive() {
+        let line = Geometry::Polyline(vec![p(0.0, 5.0), p(20.0, 5.0)]);
+        // The box crosses the middle of the line without holding a vertex.
+        assert!(in_box(&line, p(8.0, 0.0), p(12.0, 10.0), true));
+        assert!(!in_box(&line, p(8.0, 0.0), p(12.0, 10.0), false));
+        assert!(in_box(&line, p(-1.0, 0.0), p(21.0, 10.0), false));
+        assert!(!in_box(&line, p(8.0, 6.0), p(12.0, 10.0), true));
+        let sq = Geometry::Polygon {
+            outer: vec![p(0.0, 0.0), p(100.0, 0.0), p(100.0, 100.0), p(0.0, 100.0)],
+            backouts: vec![],
+        };
+        // A box wholly inside an area touches it.
+        assert!(in_box(&sq, p(40.0, 40.0), p(60.0, 60.0), true));
+        assert!(!in_box(&sq, p(40.0, 40.0), p(60.0, 60.0), false));
+        assert!(in_box(
+            &Geometry::Point(p(5.0, 5.0)),
+            p(10.0, 10.0),
+            p(0.0, 0.0),
+            false
+        ));
+    }
+
+    // OST-09-035
+    #[test]
+    fn center_of_several_shapes() {
+        let a = Geometry::Point(p(0.0, 0.0));
+        let b = Geometry::Polyline(vec![p(10.0, 4.0), p(6.0, 8.0)]);
+        assert_eq!(center([&a, &b]), Some(p(5.0, 4.0)));
+        assert_eq!(center(std::iter::empty()), None);
     }
 
     #[test]
