@@ -341,6 +341,67 @@ pub fn rename_class(est: &mut Estimate, idx: usize, new: &str) -> Result<(), Str
     Ok(())
 }
 
+/// What `merge_library` did: names added, and names already present that were left as
+/// they were.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MergeReport {
+    pub items_added: Vec<String>,
+    /// Item codes already in the target; the target's item is kept unchanged.
+    pub items_kept: Vec<String>,
+    pub assemblies_added: Vec<String>,
+    /// Assembly names already in the target; the target's assembly is kept unchanged.
+    pub assemblies_kept: Vec<String>,
+    pub payroll_added: Vec<String>,
+}
+
+impl MergeReport {
+    /// One status-bar line.
+    pub fn text(&self) -> String {
+        format!(
+            "Merged {} item(s), {} assembly(ies), {} payroll class(es); kept {} duplicate item(s) and {} duplicate assembly(ies) unchanged",
+            self.items_added.len(),
+            self.assemblies_added.len(),
+            self.payroll_added.len(),
+            self.items_kept.len(),
+            self.assemblies_kept.len()
+        )
+    }
+}
+
+/// Copies the library of `source` (items, assemblies, payroll classes) into `target`,
+/// the way QuickBid's Synchronize Databases copies master tables from one database to
+/// another (QB-01-044). Items match by code, assemblies and payroll classes by name; a
+/// match is never overwritten, so the open bid's prices stay as they are. Conditions,
+/// markups and charges of `source` are not touched: they belong to its own job.
+// shortcut: duplicates are reported, never compared field by field or offered for update
+// (QB-02-050 "may prompt to update master" is not modelled).
+pub fn merge_library(target: &mut Estimate, source: &Estimate) -> MergeReport {
+    let mut r = MergeReport::default();
+    for i in &source.items {
+        if target.item(&i.code).is_some() {
+            r.items_kept.push(i.code.clone());
+        } else {
+            target.items.push(i.clone());
+            r.items_added.push(i.code.clone());
+        }
+    }
+    for a in &source.assemblies {
+        if target.assemblies.iter().any(|t| t.name == a.name) {
+            r.assemblies_kept.push(a.name.clone());
+        } else {
+            target.assemblies.push(a.clone());
+            r.assemblies_added.push(a.name.clone());
+        }
+    }
+    for p in &source.payroll {
+        if !target.payroll.iter().any(|t| t.name == p.name) {
+            target.payroll.push(p.clone());
+            r.payroll_added.push(p.name.clone());
+        }
+    }
+    r
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -349,6 +410,89 @@ mod tests {
 
     fn close(a: f64, b: f64) {
         assert!((a - b).abs() < 1e-6, "{a} != {b}");
+    }
+
+    /// A source library: TRK (duplicate of tiny's), STUD (new), two assemblies, two classes.
+    fn library() -> Estimate {
+        let mut src = tiny();
+        src.name = "Other job".into();
+        src.items[0].description = "Track from other job".into();
+        let mut stud = src.items[0].clone();
+        stud.code = "STUD".into();
+        stud.description = "Stud".into();
+        stud.labor.as_mut().unwrap().crew[0].class = "Taper".into();
+        src.items.push(stud);
+        src.assemblies = vec![
+            Assembly {
+                name: "Wall A".into(),
+                lines: vec![Line::new("TRK"), Line::new("STUD")],
+            },
+            Assembly {
+                name: "Wall B".into(),
+                lines: vec![Line::new("STUD")],
+            },
+        ];
+        src.payroll.push(PayrollClass {
+            name: "Taper".into(),
+            base_wage: 28.0,
+            burdens: vec![],
+        });
+        src
+    }
+
+    /// QB-01-044: new item codes are copied in and the merged bid still prices.
+    #[test]
+    fn merge_adds_new_items() {
+        let mut e = tiny();
+        let r = merge_library(&mut e, &library());
+        assert_eq!(r.items_added, vec!["STUD".to_string()]);
+        assert!(e.item("STUD").is_some());
+        assert_eq!(e.items.len(), 2);
+        assert!(e.price().is_ok());
+    }
+
+    /// A code already in the bid keeps the bid's own item, unchanged, and is reported.
+    #[test]
+    fn merge_keeps_duplicate_codes() {
+        let mut e = tiny();
+        let before = e.item("TRK").cloned();
+        let r = merge_library(&mut e, &library());
+        assert_eq!(r.items_kept, vec!["TRK".to_string()]);
+        assert_eq!(e.item("TRK").cloned(), before);
+        assert_eq!(e.item("TRK").unwrap().description, "Track");
+        assert!(r.text().contains("kept 1 duplicate item"));
+    }
+
+    /// Assemblies with new names are added; a name already present is kept as it was.
+    #[test]
+    fn merge_assemblies_by_name() {
+        let mut e = tiny();
+        e.assemblies.push(Assembly {
+            name: "Wall B".into(),
+            lines: vec![Line::new("TRK")],
+        });
+        let r = merge_library(&mut e, &library());
+        assert_eq!(r.assemblies_added, vec!["Wall A".to_string()]);
+        assert_eq!(r.assemblies_kept, vec!["Wall B".to_string()]);
+        assert_eq!(e.assemblies.len(), 2);
+        let b = e.assemblies.iter().find(|a| a.name == "Wall B").unwrap();
+        assert_eq!(b.lines[0].item, "TRK");
+    }
+
+    /// Payroll classes are added only when their name is missing; Framer keeps its wage.
+    #[test]
+    fn merge_adds_missing_payroll_only() {
+        let mut e = tiny();
+        let mut src = library();
+        src.payroll[0].base_wage = 99.0;
+        let r = merge_library(&mut e, &src);
+        assert_eq!(r.payroll_added, vec!["Taper".to_string()]);
+        assert_eq!(e.payroll.len(), 2);
+        close(e.payroll[0].base_wage, 30.0);
+        let again = merge_library(&mut e, &src);
+        assert!(again.payroll_added.is_empty());
+        assert!(again.items_added.is_empty());
+        assert_eq!(again.items_kept.len(), 2);
     }
 
     /// QB-05-001: new items get unique codes and price with no lines.
