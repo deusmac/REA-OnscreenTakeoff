@@ -146,7 +146,7 @@ and `quickbid-features.md` (408), search by ledger ID; `docs/plan/phase-1-rust.m
 | Project save/open format | `store/src/lib.rs`, `desktop/src/project.rs`, `desktop/src/doc.rs` (`OstSource`) |
 | Reading more OST fields | `docs/study/formats/ost-package.md`, `ost/src/lib.rs`, `ost/src/xml.rs` |
 | Reading QuickBid data | `docs/study/formats/quickbid-package.md`, `quickbid/src/parse.rs`, `model.rs` |
-| Excel export | `export/src/lib.rs`, then wire a button in `desktop/src/main.rs` |
+| Excel export | `desktop/src/excel.rs` (Summary sheet), `export/src/lib.rs` and `export/src/book.rs` |
 | PDF rendering or zoom | `desktop/src/viewer.rs`, `pdf/src/lib.rs` |
 | Pantheon integration | `docs/integration/pantheon.md` |
 
