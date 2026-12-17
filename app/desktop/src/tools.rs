@@ -243,7 +243,17 @@ impl Tools {
                         self.drag = None;
                     }
                 }
-                if let Some(p) = click {
+                // Alt+click on the selected linear splits it there (OST-09-015).
+                // shortcut: modifier click instead of a split tool or context menu; upgrade
+                // when the Edit toolbar lands.
+                let alt = resp.ctx.input(|i| i.modifiers.alt);
+                let split_at = click.filter(|_| alt && self.selected.is_some());
+                if let (Some(p), Some(id)) = (split_at, self.selected) {
+                    match doc.split_takeoff(id, p, tol) {
+                        Ok(_) => self.message = None,
+                        Err(e) => self.message = Some(e),
+                    }
+                } else if let Some(p) = click {
                     self.selected = geom::pick(
                         doc.takeoffs
                             .iter()
