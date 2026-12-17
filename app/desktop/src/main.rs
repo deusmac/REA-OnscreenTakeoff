@@ -3,6 +3,7 @@
 
 mod conditions_ui;
 mod doc;
+mod excel;
 mod geom;
 mod project;
 mod quantities;
@@ -201,6 +202,33 @@ impl App {
                 self.allow_close = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
+        }
+    }
+
+    /// Asks where to save, then writes the Summary to an Excel workbook (OST-16-007).
+    fn export_excel(&mut self) {
+        let Some(o) = &self.open else {
+            return;
+        };
+        let name = &o.doc.project.name;
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("Export Summary to Excel")
+            .add_filter("Excel workbook", &["xlsx"])
+            .set_file_name(excel::file_name(name));
+        if let Some(dir) = o.path.as_deref().and_then(Path::parent) {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(p) = dialog.save_file() else {
+            return;
+        };
+        let path = p.with_extension("xlsx");
+        // Fresh totals, in case the panel copy is a frame behind.
+        match excel::export_summary(&path, name, &o.doc.summary()) {
+            Ok(()) => {
+                self.info = Some(format!("Exported {}", path.display()));
+                self.error = None;
+            }
+            Err(e) => self.error = Some(e),
         }
     }
 
@@ -490,6 +518,14 @@ impl eframe::App for App {
                         self.save(true);
                     }
                     ui.separator();
+                    if ui
+                        .add_enabled(has, egui::Button::new("Export Summary to Excel..."))
+                        .clicked()
+                    {
+                        ui.close();
+                        self.export_excel();
+                    }
+                    ui.separator();
                     if ui.button("Exit").clicked() {
                         ui.close();
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -545,6 +581,10 @@ impl eframe::App for App {
                     };
                     ui.separator();
                     ui.label(tool);
+                    if let Some(s) = o.tools.snap_text(&o.doc) {
+                        ui.separator();
+                        ui.label(s);
+                    }
                     if let Some(r) = &o.tools.running_text {
                         ui.separator();
                         ui.strong(r);
@@ -569,6 +609,7 @@ impl eframe::App for App {
             });
         });
 
+        let mut export = false;
         if let Some(o) = &mut self.open {
             egui::Panel::left("side")
                 .default_size(260.0)
@@ -614,7 +655,15 @@ impl eframe::App for App {
             egui::Panel::right("summary")
                 .default_size(420.0)
                 .show(ui, |ui| {
-                    ui.heading("Summary");
+                    ui.horizontal(|ui| {
+                        ui.heading("Summary");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            export = ui
+                                .button("Export to Excel...")
+                                .on_hover_text("Write the Summary totals to an .xlsx file")
+                                .clicked();
+                        });
+                    });
                     ui.separator();
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         egui::Grid::new("summary_grid")
@@ -650,6 +699,10 @@ impl eframe::App for App {
                             });
                     });
                 });
+        }
+
+        if export {
+            self.export_excel();
         }
 
         let mut failed = None;

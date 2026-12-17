@@ -42,7 +42,7 @@ External services: none. No network, no keys.
 | `app/crates/quickbid` | `.qbp` reader (model, parse, attrs, summary) | Pricing math (not built) |
 | `app/crates/pdf` | Pdfium wrapper (`PlanFile`, render page, render region) | Anything else |
 | `app/crates/store` | `.reaproj` SQLite, `SCHEMA_VERSION` and `migrate` | UI state |
-| `app/crates/export` | Summary grid to `.xlsx` (not wired into the UI yet) | |
+| `app/crates/export` | Summary grid and multi-sheet books to `.xlsx` (Summary export wired in `desktop/src/excel.rs`) | |
 | `app/desktop/src` | egui app: main, doc, geom, project, tools, viewer, conditions_ui, quantities | Quantity rules (go in core) |
 | `app/vendor/pdfium` | Bundled `pdfium.dll`, LICENSE, VERSION (tracked in git) | |
 | `tools/` | `ost-answer-key.ps1` (exports an OST .mdb copy to CSV for the parity test) | |
@@ -72,7 +72,8 @@ cargo run --release -p rea-ost --example scan -- <folder>   # same for rea-quick
 - There is no server and no port. The only stale process is a running `rea-desktop.exe`: close it before
   `run.bat`, since the exe is overwritten on build. Rust changes always need a rebuild; there is no hot reload.
 - App controls: left mouse draws with the armed condition (double-click or Enter finishes, Esc cancels,
-  Backspace undoes a point), V or Esc selects, Delete removes, drag a vertex to move, right or middle drag
+  Backspace undoes a point; the next linear or area segment snaps to 15 degree steps, hold Shift
+  for a free angle), V or Esc selects, Delete removes, drag a vertex to move, right or middle drag
   and wheel pan, Ctrl+wheel zoom, Ctrl+Z/Ctrl+Y, Ctrl+S, Ctrl+N new from PDF, Ctrl+O open.
 - No CI workflows exist. Packaging and deploy: none (UNVERIFIED: no installer; `run.bat` is the launcher).
 
@@ -145,7 +146,7 @@ and `quickbid-features.md` (408), search by ledger ID; `docs/plan/phase-1-rust.m
 | Project save/open format | `store/src/lib.rs`, `desktop/src/project.rs`, `desktop/src/doc.rs` (`OstSource`) |
 | Reading more OST fields | `docs/study/formats/ost-package.md`, `ost/src/lib.rs`, `ost/src/xml.rs` |
 | Reading QuickBid data | `docs/study/formats/quickbid-package.md`, `quickbid/src/parse.rs`, `model.rs` |
-| Excel export | `export/src/lib.rs`, then wire a button in `desktop/src/main.rs` |
+| Excel export | `desktop/src/excel.rs` (Summary sheet), `export/src/lib.rs` and `export/src/book.rs` |
 | PDF rendering or zoom | `desktop/src/viewer.rs`, `pdf/src/lib.rs` |
 | Pantheon integration | `docs/integration/pantheon.md` |
 
@@ -183,9 +184,9 @@ Data and systems:
 
 ## 11. Status
 Phase 1 nearly done: M0 to M4 built; OST quantity rules match 99.82% of 46,173 stored quantities;
-OST (37 of 38 .osp) and QuickBid (17 of 17 .qbp) readers work. Not built: Excel export button, QuickBid
-pricing math (BidTotal, markups), TIFF pages, backouts drawing, snap, multi-select, attachments (codes 12, 33),
+OST (37 of 38 .osp) and QuickBid (17 of 17 .qbp) readers work. Not built: QuickBid
+pricing math (BidTotal, markups), TIFF pages, backouts drawing, snap (only the 15 degree angle snap is built), multi-select, attachments (codes 12, 33),
 Round Quantity on linear, typical page repeats.
-Open problem: `.reaproj` OST round trip test fails (Traps 3). Next: fix it, Pantheon integration, Excel button, QuickBid pricing.
+Open problem: `.reaproj` OST round trip test fails (Traps 3). Next: fix it, Pantheon integration, QuickBid pricing.
 JC owes: one reference export of a real job (OST Summary and Estimate, QuickBid bid summary) into `reference/`.
 Untracked `AGENTS.md` in the repo root is an older copy of this file; do not rely on it. Full log: `docs/HISTORY.md`.

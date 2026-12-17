@@ -266,6 +266,8 @@ mod tests {
     }
 
     #[test]
+    // Plan paths must carry a drive letter (local_plan_path), which only Windows has.
+    #[cfg_attr(not(windows), ignore = "drive-letter plan paths exist only on Windows")]
     fn save_moves_unpacked_plans_next_to_project() {
         let root = std::env::temp_dir().join("opentakeoff_plans_test");
         let _ = std::fs::remove_dir_all(&root);
@@ -304,6 +306,7 @@ mod plan_path_tests {
     use super::local_plan_path;
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "Windows path prefixes parse only on Windows")]
     fn rejects_unc_device_relative_and_parent_paths() {
         assert!(local_plan_path(r"E:\jobs\plans.pdf"));
         assert!(!local_plan_path(r"\\attacker\share\plans.pdf"));
