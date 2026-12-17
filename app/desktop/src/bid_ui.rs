@@ -7,9 +7,10 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui;
 use rea_bid::takeoff::{sync, SyncReport, TakeoffQty};
-use rea_bid::{Category, Estimate, Priced, Uom};
+use rea_bid::{Category, Estimate, ImportReport, Priced, Uom};
 use rea_core::model::Id;
 
+use crate::bid_edit::merge_library;
 use crate::bid_tabs::{self, EditState, Tab};
 use crate::doc::Doc;
 use crate::quantities::SummaryRow;
@@ -102,6 +103,48 @@ pub fn export_name(est: &str) -> String {
     }
 }
 
+/// How a QuickBid package lands in the Bid window.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum QbpMode {
+    /// The package becomes the estimate.
+    #[default]
+    Replace,
+    /// Only its items, assemblies and payroll classes join the open estimate (QB-01-044).
+    Merge,
+}
+
+/// Puts a converted package into `target` by `mode` and returns the status line. Merge
+/// with nothing open behaves as Replace.
+pub fn apply_import(target: &mut Option<Estimate>, source: Estimate, mode: QbpMode) -> String {
+    match (target.as_mut(), mode) {
+        (Some(t), QbpMode::Merge) => merge_library(t, &source).text(),
+        _ => {
+            let msg = format!(
+                "Imported {} with {} item(s) and {} Condition(s)",
+                source.name,
+                source.items.len(),
+                source.conditions.len()
+            );
+            *target = Some(source);
+            msg
+        }
+    }
+}
+
+/// Lines for the Import report section: skipped rows with reasons, gaps, unread tables.
+pub fn report_lines(r: &ImportReport) -> Vec<String> {
+    let skipped = r
+        .skipped
+        .iter()
+        .map(|s| format!("Skipped {} {}: {}", s.table, s.uid, s.reason));
+    let gaps = r.gaps.iter().map(|g| format!("Not mapped: {g}"));
+    let unread = r
+        .unread_tables
+        .iter()
+        .map(|t| format!("Table not read: {t}"));
+    skipped.chain(gaps).chain(unread).collect()
+}
+
 /// Window state. The estimate belongs to the open project (`Doc::estimate`, saved in the
 /// `.reaproj`); the App copies it in on project open with `adopt` and copies changes back
 /// when `take_changed` says so. JSON files are import and export only.
@@ -118,6 +161,9 @@ pub struct BidUi {
     /// Changed since the App last copied the estimate into the project.
     changed: bool,
     edit: EditState,
+    qbp_mode: QbpMode,
+    /// Report of the last QuickBid import, shown until the next one.
+    qbp_report: Option<(String, ImportReport)>,
 }
 
 impl BidUi {
@@ -203,6 +249,32 @@ impl BidUi {
         })
     }
 
+    /// Reads a QuickBid package (rea-quickbid), converts it (`rea_bid::from_qbp`) and puts
+    /// it in by `self.qbp_mode`. The estimate is marked changed so it saves into the project.
+    fn import_qbp(&mut self, path: &Path) -> Result<String, String> {
+        let bytes =
+            std::fs::read(path).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+        let pkg = rea_quickbid::read_package(&bytes)
+            .map_err(|e| format!("Could not open {}: {e}", path.display()))?;
+        let (est, report) = rea_bid::from_qbp(&pkg)
+            .map_err(|e| format!("Could not convert {}: {e}", path.display()))?;
+        let msg = apply_import(&mut self.estimate, est, self.qbp_mode);
+        let file = path
+            .file_name()
+            .map_or_else(String::new, |f| f.to_string_lossy().into_owned());
+        self.qbp_report = Some((file, report));
+        self.edited();
+        Ok(msg)
+    }
+
+    fn qbp_dialog(&mut self) -> Option<Result<String, String>> {
+        let p = rfd::FileDialog::new()
+            .set_title("Import from QuickBid")
+            .add_filter("QuickBid bid package", &["qbp"])
+            .pick_file()?;
+        Some(self.import_qbp(&p))
+    }
+
     /// Copies the open takeoff's Summary totals into the estimate, starting a new one if
     /// none is open.
     fn pull(&mut self, doc: &Doc) -> Result<String, String> {
@@ -275,6 +347,22 @@ impl BidUi {
             if ui.button("Import JSON...").clicked() {
                 msg = self.open_dialog();
             }
+            if ui.button("Import from QuickBid (.qbp)...").clicked() {
+                msg = self.qbp_dialog();
+            }
+            egui::ComboBox::from_id_salt("qbp_mode")
+                .selected_text(match self.qbp_mode {
+                    QbpMode::Replace => "Replace estimate",
+                    QbpMode::Merge => "Merge library",
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.qbp_mode, QbpMode::Replace, "Replace estimate");
+                    ui.selectable_value(
+                        &mut self.qbp_mode,
+                        QbpMode::Merge,
+                        "Merge items and assemblies into current estimate",
+                    );
+                });
             let has = self.estimate.is_some();
             if ui
                 .add_enabled(has, egui::Button::new("Export JSON"))
@@ -312,6 +400,24 @@ impl BidUi {
             }
         });
         ui.separator();
+        if let Some((file, r)) = &self.qbp_report {
+            let lines = report_lines(r);
+            egui::CollapsingHeader::new(format!("Import report: {file} ({})", lines.len()))
+                .id_salt("qbp_report")
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("qbp_report_rows")
+                        .max_height(120.0)
+                        .show(ui, |ui| {
+                            if lines.is_empty() {
+                                ui.label("Nothing skipped.");
+                            }
+                            for l in &lines {
+                                ui.label(l);
+                            }
+                        });
+                });
+        }
         let Some(est) = self.estimate.as_mut() else {
             ui.label("Import an estimate file, start a new one, or pull quantities from takeoff.");
             return msg;
@@ -532,6 +638,47 @@ pub(crate) mod tests {
             }],
             ..Default::default()
         }
+    }
+
+    /// QB-01-044: merge keeps the open bid and adds the library; replace swaps it.
+    #[test]
+    fn import_modes() {
+        let mut src = tiny();
+        src.name = "Package".into();
+        src.items[0].code = "NEW".into();
+        src.conditions[0].lines[0].item = "NEW".into();
+        let mut open = Some(tiny());
+        let m = apply_import(&mut open, src.clone(), QbpMode::Merge);
+        assert!(m.starts_with("Merged 1 item"), "{m}");
+        let e = open.as_ref().unwrap();
+        assert_eq!(e.name, "Tiny");
+        assert_eq!(e.items.len(), 2);
+        apply_import(&mut open, src.clone(), QbpMode::Replace);
+        assert_eq!(open.as_ref().unwrap().name, "Package");
+        let mut none = None;
+        apply_import(&mut none, src, QbpMode::Merge);
+        assert_eq!(none.unwrap().name, "Package");
+    }
+
+    #[test]
+    fn report_lists_every_kind() {
+        let r = ImportReport {
+            skipped: vec![rea_bid::Skipped {
+                table: "BidItems",
+                uid: "7".into(),
+                reason: "no code".into(),
+            }],
+            gaps: vec!["alternates".into()],
+            unread_tables: vec!["Notes".into()],
+        };
+        assert_eq!(
+            report_lines(&r),
+            vec![
+                "Skipped BidItems 7: no code".to_string(),
+                "Not mapped: alternates".into(),
+                "Table not read: Notes".into(),
+            ]
+        );
     }
 
     /// Adopting a project's estimate is not a change; editing it is, once.

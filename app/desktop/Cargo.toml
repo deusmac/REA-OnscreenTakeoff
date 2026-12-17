@@ -11,6 +11,7 @@ rea-bid = { version = "0.1.0", path = "../crates/bid" }
 rea-core = { version = "0.1.0", path = "../crates/core" }
 rea-export = { version = "0.1.0", path = "../crates/export" }
 rea-ost = { version = "0.1.0", path = "../crates/ost" }
+rea-quickbid = { version = "0.1.0", path = "../crates/quickbid" }
 rea-pdf = { version = "0.1.0", path = "../crates/pdf" }
 rea-store = { version = "0.1.0", path = "../crates/store" }
 rfd = "0.17.2"

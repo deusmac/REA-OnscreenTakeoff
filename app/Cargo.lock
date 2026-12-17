@@ -2871,6 +2871,7 @@ dependencies = [
  "rea-export",
  "rea-ost",
  "rea-pdf",
+ "rea-quickbid",
  "rea-store",
  "rfd",
  "serde",
