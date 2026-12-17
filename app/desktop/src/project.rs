@@ -66,6 +66,10 @@ pub fn new_from_pdf(pdf: &Path) -> Result<Doc, String> {
 /// typical areas, parent links, result codes), so a saved import keeps OST's numbers.
 const OST_EXTRA: &str = "ost_source";
 
+/// Name of the `.reaproj` extra holding the Bid window's estimate, stored in the same JSON
+/// shape as `Estimate::to_json`.
+const BID_EXTRA: &str = "bid_estimate";
+
 pub fn open_reaproj(path: &Path) -> Result<Doc, String> {
     let s = Store::open(path).map_err(|e| e.to_string())?;
     let err = |e: rea_store::StoreError| e.to_string();
@@ -76,6 +80,7 @@ pub fn open_reaproj(path: &Path) -> Result<Doc, String> {
     if let Some(ost) = s.load_extra::<OstSource>(OST_EXTRA).map_err(err)? {
         doc.ost = ost;
     }
+    doc.estimate = s.load_extra::<rea_bid::Estimate>(BID_EXTRA).map_err(err)?;
     Ok(doc)
 }
 
@@ -196,6 +201,9 @@ pub fn save(doc: &mut Doc, path: &Path, unpacked: Option<&Path>) -> Result<(), S
         if doc.ost != OstSource::default() {
             s.save_extra(OST_EXTRA, &doc.ost)?;
         }
+        if let Some(est) = &doc.estimate {
+            s.save_extra(BID_EXTRA, est)?;
+        }
         Ok(())
     };
     if let Err(e) = write() {
@@ -233,6 +241,34 @@ mod tests {
             assert_eq!(a.qty, b.qty);
         }
         assert_eq!(after.len(), 3);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// The Bid window's estimate rides along in the project file and reloads equal.
+    #[test]
+    fn estimate_saves_in_project_file() {
+        let path = std::env::temp_dir().join("opentakeoff_estimate_round_trip.reaproj");
+        let _ = std::fs::remove_file(&path);
+        let mut d = filled();
+        let est = crate::bid_ui::tests::tiny();
+        d.estimate = Some(est.clone());
+        save(&mut d, &path, None).unwrap();
+        let r = open_reaproj(&path).unwrap();
+        let back = r.estimate.expect("estimate reloads");
+        assert_eq!(back, est);
+        assert_eq!(back.to_json().unwrap(), est.to_json().unwrap());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// A project saved without an estimate opens with none.
+    #[test]
+    fn project_without_estimate_opens_with_none() {
+        let path = std::env::temp_dir().join("opentakeoff_no_estimate.reaproj");
+        let _ = std::fs::remove_file(&path);
+        let mut d = filled();
+        assert!(d.estimate.is_none());
+        save(&mut d, &path, None).unwrap();
+        assert!(open_reaproj(&path).unwrap().estimate.is_none());
         let _ = std::fs::remove_file(&path);
     }
 

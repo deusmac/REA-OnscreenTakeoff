@@ -146,6 +146,7 @@ impl App {
         };
         match result {
             Ok((doc, path, unpacked)) if !doc.pages.is_empty() => {
+                self.bid.adopt(doc.estimate.clone());
                 let viewer = Viewer::new(&doc.pages);
                 self.error = (!viewer.missing.is_empty())
                     .then(|| format!("Plan file not found: {}", viewer.missing.join(", ")));
@@ -720,6 +721,12 @@ impl eframe::App for App {
                     self.error = None;
                 }
                 Err(e) => self.error = Some(e),
+            }
+        }
+        if self.bid.take_changed() {
+            if let Some(o) = &mut self.open {
+                o.doc.estimate = self.bid.estimate().cloned();
+                o.doc.touch();
             }
         }
 

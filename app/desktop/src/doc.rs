@@ -212,6 +212,8 @@ pub struct Doc {
     pub takeoffs: Vec<Takeoff>,
     pub bid_areas: Vec<BidArea>,
     pub ost: OstSource,
+    /// The Bid window's estimate, saved in the `.reaproj`. Outside undo history.
+    pub estimate: Option<rea_bid::Estimate>,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     /// Bumped on every change; totals are recomputed when it moves.
@@ -228,6 +230,7 @@ impl Doc {
             takeoffs: Vec::new(),
             bid_areas: Vec::new(),
             ost: OstSource::default(),
+            estimate: None,
             undo: Vec::new(),
             redo: Vec::new(),
             rev: 0,
