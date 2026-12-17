@@ -15,6 +15,7 @@ use rea_core::revisions::{self, DeltaKind, Fit, Similarity};
 use crate::quantities::{self, SummaryRow, ZoneSummaryRow};
 use rea_core::model::{PageZone, TypicalSetup};
 use rea_core::rollup::{self, RealZone};
+use rea_core::zones::{Zone, ZoneError, Zones};
 
 const UNDO_LIMIT: usize = 200;
 
@@ -670,6 +671,15 @@ impl Doc {
 
     /// Summary rows grouped by zone, Unassigned last (OST-07-020). Zones on unscaled pages
     /// are left out, their takeoff is not measured either.
+    ///
+    /// Only zones drawn here (`typicals.zones`) are used. OST-imported outlines
+    /// (`ost.zone_outlines`) do not map cleanly onto `PageZone`: the import carries no zone
+    /// name, OST gives each takeoff whole to one zone (its stored `BidZoneUID`, or the outline
+    /// holding all its points, as `ost_totals` already does for the plain Summary) while
+    /// `rollup::zone_breakdown` splits linear and area takeoff at zone edges (OST-07-016), and
+    /// OST outlines are not checked for concave or overlapping rings, which `Zones::new`
+    /// refuses. Feeding them in would make the zone rows disagree with OST's own totals or
+    /// fail the whole breakdown, so they stay with `ost_totals`.
     pub fn zone_summary(&self) -> Result<Vec<ZoneSummaryRow>, String> {
         let job = self.job();
         let scales: HashMap<Id, f64> = self
@@ -698,21 +708,93 @@ impl Doc {
         }
     }
 
-    /// Adds a named zone outline on a page, in PDF points (OST-07-015). Returns its id.
-    // shortcut: no zone drawing tool calls this yet (zones come only from saved files and
-    // tests); wire it to a draw-zone tool in tools.rs when zones get a UI.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn add_zone(&mut self, page: Id, name: &str, ring: Vec<Point>) -> Id {
+    /// Adds a named zone outline on page id `page`, in PDF points (OST-07-015). Returns its
+    /// id. Rejects a ring that `rea_core::zones` refuses (fewer than 3 points, zero area,
+    /// concave) or one that overlaps another zone on the page (OST-07-016, OST-07-023); the
+    /// error names the zone it clashes with. A blank name becomes "Zone N".
+    pub fn add_zone(&mut self, page: Id, name: &str, ring: Vec<Point>) -> Result<Id, String> {
+        let name = match name.trim() {
+            "" => self.next_zone_name(),
+            n => n.to_string(),
+        };
+        let on_page: Vec<&PageZone> = self
+            .typicals
+            .zones
+            .iter()
+            .filter(|z| z.page_id == page)
+            .collect();
+        let mut set: Vec<Zone> = on_page
+            .iter()
+            .map(|z| Zone {
+                ring: z.ring.iter().map(|p| (p.x, p.y)).collect(),
+                negative: z.negative,
+            })
+            .collect();
+        set.push(Zone {
+            ring: ring.iter().map(|p| (p.x, p.y)).collect(),
+            negative: false,
+        });
+        if let Err(e) = Zones::new(set) {
+            let label = |i: usize| on_page.get(i).map_or(name.as_str(), |z| z.name.as_str());
+            return Err(match e {
+                ZoneError::Overlap(i, j) => {
+                    format!("Zone not added: {} overlaps {}.", label(j), label(i))
+                }
+                ZoneError::Concave(_) => {
+                    format!("Zone not added: {name} is concave; only convex zones are supported.")
+                }
+                ZoneError::TooFewPoints(_) => {
+                    format!("Zone not added: {name} needs at least 3 points.")
+                }
+                ZoneError::ZeroArea(_) => format!("Zone not added: {name} has zero area."),
+                e => format!("Zone not added: {e}."),
+            });
+        }
         self.checkpoint();
         let id = self.typicals.zones.iter().map(|z| z.id).max().unwrap_or(0) + 1;
         self.typicals.zones.push(PageZone {
             id,
-            name: name.to_string(),
+            name,
             page_id: page,
             ring,
             negative: false,
         });
-        id
+        Ok(id)
+    }
+
+    /// The default name of the next zone: "Zone N", the first N not taken (OST-07-015).
+    pub fn next_zone_name(&self) -> String {
+        (1..)
+            .map(|n| format!("Zone {n}"))
+            .find(|n| !self.typicals.zones.iter().any(|z| &z.name == n))
+            .unwrap_or_default()
+    }
+
+    /// Removes a zone; its takeoff goes back to Unassigned (OST-07-020). False if no such
+    /// zone (nothing is recorded for undo then).
+    pub fn delete_zone(&mut self, id: Id) -> bool {
+        if !self.typicals.zones.iter().any(|z| z.id == id) {
+            return false;
+        }
+        self.checkpoint();
+        self.typicals.zones.retain(|z| z.id != id);
+        true
+    }
+
+    /// Renames a zone (OST-07-015). A blank name is refused.
+    pub fn rename_zone(&mut self, id: Id, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("A zone needs a name.".into());
+        }
+        let Some(i) = self.typicals.zones.iter().position(|z| z.id == id) else {
+            return Err("That zone no longer exists.".into());
+        };
+        if self.typicals.zones[i].name != name {
+            self.checkpoint();
+            self.typicals.zones[i].name = name.to_string();
+        }
+        Ok(())
     }
 
     fn page_id(&self, page: usize) -> Result<Id, String> {
@@ -1137,7 +1219,8 @@ pub mod tests {
                 pt(36.0, 100.0),
                 pt(-1.0, 100.0),
             ],
-        );
+        )
+        .unwrap();
         let total = d.summary();
         let zones = d.zone_summary().unwrap();
         assert!(zones.iter().any(|z| z.zone == "Wing A"));
@@ -1155,6 +1238,96 @@ pub mod tests {
                 assert!((got - want).abs() < 1e-6, "{} slot {slot}", t.name);
             }
         }
+    }
+
+    fn square(x: f64, y: f64, side: f64) -> Vec<Point> {
+        vec![
+            pt(x, y),
+            pt(x + side, y),
+            pt(x + side, y + side),
+            pt(x, y + side),
+        ]
+    }
+
+    /// OST-07-015: a drawn zone gets the default name, is part of undo, and redo puts it back.
+    #[test]
+    fn add_zone_default_name_and_undo() {
+        let mut d = filled();
+        let rev = d.rev;
+        let id = d.add_zone(2, "  ", square(0.0, 0.0, 10.0)).unwrap();
+        assert!(d.rev > rev);
+        assert_eq!(d.typicals.zones[0].name, "Zone 1");
+        assert_eq!(d.next_zone_name(), "Zone 2");
+        d.undo();
+        assert!(d.typicals.zones.is_empty());
+        d.redo();
+        assert_eq!(d.typicals.zones[0].id, id);
+    }
+
+    /// OST-07-016, OST-07-023: an overlapping or concave zone is refused with the reason and
+    /// nothing changes; touching zones and the same ring on another page are fine.
+    #[test]
+    fn add_zone_rejects_overlap_and_concave() {
+        let mut d = filled();
+        d.add_zone(2, "Core", square(0.0, 0.0, 10.0)).unwrap();
+        let rev = d.rev;
+        let undo = d.can_undo();
+        let e = d.add_zone(2, "East", square(5.0, 5.0, 10.0)).unwrap_err();
+        assert!(e.contains("East overlaps Core"), "{e}");
+        let l_shape = vec![
+            pt(20.0, 0.0),
+            pt(40.0, 0.0),
+            pt(40.0, 10.0),
+            pt(30.0, 10.0),
+            pt(30.0, 20.0),
+            pt(20.0, 20.0),
+        ];
+        let e = d.add_zone(2, "L", l_shape).unwrap_err();
+        assert!(e.contains("concave"), "{e}");
+        let e = d
+            .add_zone(2, "Thin", vec![pt(50.0, 0.0), pt(60.0, 0.0)])
+            .unwrap_err();
+        assert!(e.contains("3 points"), "{e}");
+        assert_eq!(d.rev, rev);
+        assert_eq!(d.can_undo(), undo);
+        assert_eq!(d.typicals.zones.len(), 1);
+        d.add_zone(2, "Touching", square(10.0, 0.0, 10.0)).unwrap();
+        d.add_zone(1, "Other page", square(5.0, 5.0, 10.0)).unwrap();
+        assert_eq!(d.typicals.zones.len(), 3);
+    }
+
+    /// OST-07-015, OST-07-020: deleting a zone returns its takeoff to Unassigned; undo restores.
+    #[test]
+    fn delete_zone_with_undo() {
+        let mut d = filled();
+        let id = d.add_zone(2, "Wing A", square(-1.0, -1.0, 200.0)).unwrap();
+        assert!(d.zone_summary().unwrap().iter().any(|z| z.zone == "Wing A"));
+        assert!(d.delete_zone(id));
+        assert!(!d.delete_zone(id));
+        assert!(d.typicals.zones.is_empty());
+        assert!(d
+            .zone_summary()
+            .unwrap()
+            .iter()
+            .all(|z| z.zone == "Unassigned"));
+        d.undo();
+        assert_eq!(d.typicals.zones.len(), 1);
+    }
+
+    /// OST-07-015: rename is undoable, blank names and unknown zones are refused.
+    #[test]
+    fn rename_zone_checks_name() {
+        let mut d = filled();
+        let id = d.add_zone(2, "Core", square(0.0, 0.0, 10.0)).unwrap();
+        assert!(d.rename_zone(id, "   ").is_err());
+        assert!(d.rename_zone(id + 99, "X").is_err());
+        let rev = d.rev;
+        d.rename_zone(id, "Core").unwrap();
+        assert_eq!(d.rev, rev, "same name records nothing");
+        d.rename_zone(id, " Lobby ").unwrap();
+        assert_eq!(d.typicals.zones[0].name, "Lobby");
+        d.undo();
+        assert_eq!(d.typicals.zones[0].name, "Core");
     }
 
     /// `filled()` with page 1 given the same scale as page 0.

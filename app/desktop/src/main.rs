@@ -375,6 +375,16 @@ impl Open {
                 self.tools.set(Tool::Calibrate);
             }
             ui.separator();
+            if ui
+                .selectable_label(self.tools.tool == Tool::Zone, "Zone")
+                .on_hover_text(
+                    "Click the corners of a zone, double-click or Enter to close (convex only)",
+                )
+                .clicked()
+            {
+                self.tools.set(Tool::Zone);
+            }
+            ui.separator();
             let page = self.viewer.page;
             self.revs.controls(ui, &mut self.doc, &mut self.tools, page);
             if let Some(m) = self.revs.message.take() {
@@ -599,6 +609,7 @@ impl eframe::App for App {
                         Tool::Select => "Select".to_string(),
                         Tool::Calibrate => "Calibrate".to_string(),
                         Tool::AlignOverlay => "Align overlay".to_string(),
+                        Tool::Zone => "Draw zone".to_string(),
                         Tool::Draw(id) => o
                             .doc
                             .condition(id)
@@ -816,7 +827,7 @@ impl eframe::App for App {
                 );
                 if matches!(
                     o.tools.tool,
-                    Tool::Draw(_) | Tool::Calibrate | Tool::AlignOverlay
+                    Tool::Draw(_) | Tool::Calibrate | Tool::AlignOverlay | Tool::Zone
                 ) && resp.hovered()
                 {
                     ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
@@ -842,6 +853,7 @@ impl eframe::App for App {
                         o.viewer.paint_overlay(&painter, view, oi, &ov.align);
                     }
                 }
+                tools::paint_zones(&painter, &o.viewer, view, &o.doc);
                 o.viewer
                     .paint_takeoffs(&painter, view, &o.doc, o.tools.selected);
                 o.tools.paint(&painter, &o.viewer, view, &o.doc, hover);
@@ -856,6 +868,7 @@ impl eframe::App for App {
         if let Some(o) = &mut self.open {
             o.conds.windows(&ctx, &mut o.doc, &mut o.tools);
             o.calibration_dialog(&ctx);
+            o.summary_ui.zone_dialog(&ctx, &mut o.doc, &mut o.tools);
             let page = o.viewer.page;
             o.revs.window(&ctx, &o.doc, page);
         }

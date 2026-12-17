@@ -2,7 +2,7 @@
 //! takeoffs, and pick two points to calibrate the scale. Left mouse only; panning stays on
 //! the right and middle buttons and the wheel.
 
-use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
+use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 use rea_core::model::{ConditionStyle, Geometry, Id, Point};
 use rea_core::snap::{snap_point, DEFAULT_SHIFT_SNAP_DEGREES, DEFAULT_SNAP_DEGREES};
 use rea_core::units::format_feet_inches;
@@ -21,6 +21,8 @@ pub enum Tool {
     Calibrate,
     /// Two points on the overlay, then the two matching points on the page. OST-11-059.
     AlignOverlay,
+    /// Click the vertices of a zone outline, double-click or Enter to close (OST-07-015).
+    Zone,
 }
 
 /// Keys pressed this frame while no text box has focus.
@@ -43,6 +45,8 @@ pub struct Tools {
     pub message: Option<String>,
     /// Two calibration points picked; the app asks for the real length.
     pub calibrated: Option<(Point, Point)>,
+    /// A closed zone outline (page id, ring) waiting for its name (OST-07-015).
+    pub zone_drawn: Option<(Id, Vec<Point>)>,
     /// Running length or area of the shape in progress, for the status bar.
     pub running_text: Option<String>,
     /// Snap angle in degrees with Shift up and with Shift held; 0 is free (OST-19-006).
@@ -63,6 +67,7 @@ impl Default for Tools {
             drag: None,
             message: None,
             calibrated: None,
+            zone_drawn: None,
             running_text: None,
             snap_degrees: DEFAULT_SNAP_DEGREES,
             snap_degrees_shift: DEFAULT_SHIFT_SNAP_DEGREES,
@@ -96,6 +101,24 @@ impl Tools {
                 Err(e) => e,
             },
         );
+    }
+
+    /// Closes the zone outline in progress and hands it to the naming prompt. The ring is
+    /// checked (convex, no overlap) when the zone is added.
+    fn finish_zone(&mut self, doc: &Doc, page: usize) {
+        if self.points.is_empty() {
+            return;
+        }
+        if self.points.len() < 3 {
+            self.message = Some("A zone needs at least 3 points.".into());
+            return;
+        }
+        let Some(page_id) = doc.pages.get(page).map(|p| p.id) else {
+            return;
+        };
+        let ring = std::mem::take(&mut self.points);
+        self.zone_drawn = Some((page_id, ring));
+        self.set(Tool::Select);
     }
 
     pub fn set(&mut self, tool: Tool) {
@@ -246,6 +269,30 @@ impl Tools {
                     self.set(Tool::Select);
                 }
             }
+            Tool::Zone => {
+                if double || keys.enter {
+                    self.finish_zone(doc, page);
+                } else if let Some(p) = click {
+                    self.message = None;
+                    if self
+                        .points
+                        .last()
+                        .is_none_or(|q| (q.x - p.x).hypot(q.y - p.y) > tol)
+                    {
+                        self.points.push(p);
+                    }
+                }
+                if keys.backspace {
+                    self.points.pop();
+                }
+                if keys.escape {
+                    if self.points.is_empty() {
+                        self.set(Tool::Select);
+                    } else {
+                        self.points.clear();
+                    }
+                }
+            }
             Tool::AlignOverlay => {
                 if let Some(p) = click {
                     self.points.push(p);
@@ -342,8 +389,9 @@ impl Tools {
         line.extend(
             hover.map(|h| viewer.to_screen(view, self.constrain(doc, viewer.to_page(view, h)))),
         );
-        let closing =
-            matches!(self.drawing(doc), Some((_, ConditionStyle::Area))) && line.len() > 2;
+        let closing = (self.tool == Tool::Zone
+            || matches!(self.drawing(doc), Some((_, ConditionStyle::Area))))
+            && line.len() > 2;
         if closing {
             painter.line_segment(
                 [line[line.len() - 1], line[0]],
@@ -370,6 +418,10 @@ impl Tools {
             .as_ref()
             .map(|s| s.real_per_page_unit);
         match (self.tool, scale) {
+            (Tool::Zone, _) => Some(format!(
+                "Zone: {} points, double-click or Enter to close, Esc to cancel",
+                self.points.len()
+            )),
             (Tool::AlignOverlay, _) => Some(format!(
                 "Align overlay: {} of 4 points (two on the overlay, then the same two on the page)",
                 pts.len()
@@ -400,6 +452,39 @@ impl Tools {
             },
             _ => None,
         }
+    }
+}
+
+/// Zone outlines on the page shown, dashed, with their names (OST-07-015).
+pub fn paint_zones(painter: &egui::Painter, viewer: &Viewer, view: Rect, doc: &Doc) {
+    let Some(page_id) = doc.pages.get(viewer.page).map(|p| p.id) else {
+        return;
+    };
+    let color = Color32::from_rgb(0, 150, 140);
+    for z in doc.typicals.zones.iter().filter(|z| z.page_id == page_id) {
+        let mut ring: Vec<Pos2> = z.ring.iter().map(|p| viewer.to_screen(view, *p)).collect();
+        let Some(first) = ring.first().copied() else {
+            continue;
+        };
+        ring.push(first);
+        painter.extend(egui::Shape::dashed_line(
+            &ring,
+            Stroke::new(2.0, color),
+            8.0,
+            4.0,
+        ));
+        let n = (ring.len() - 1) as f32;
+        let center = ring[..ring.len() - 1]
+            .iter()
+            .fold(Vec2::ZERO, |a, p| a + p.to_vec2())
+            / n;
+        painter.text(
+            center.to_pos2(),
+            egui::Align2::CENTER_CENTER,
+            &z.name,
+            egui::FontId::proportional(14.0),
+            color,
+        );
     }
 }
 

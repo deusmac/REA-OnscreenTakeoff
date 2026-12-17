@@ -365,7 +365,8 @@ mod tests {
         }
 
         d.set_page_repeat(2, 4);
-        d.add_zone(2, "Core", vec![pt(0.0, 0.0), pt(10.0, 0.0), pt(10.0, 10.0)]);
+        d.add_zone(2, "Core", vec![pt(0.0, 0.0), pt(10.0, 0.0), pt(10.0, 10.0)])
+            .unwrap();
         save(&mut d, &path, None).unwrap();
         let r = open_reaproj(&path).unwrap();
         assert_eq!(r.typicals, d.typicals);
