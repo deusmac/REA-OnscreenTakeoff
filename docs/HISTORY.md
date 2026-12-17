@@ -21,6 +21,8 @@ Newest entry on top. Older entries are never deleted.
 - Rounds six and seven: attachments UI, page rotate, bitonal TIFF, concave zones, hot links,
   find text, print to PDF, typical groups, masters, compare colors, bid material rules.
   411 passed, 0 failed, 5 ignored.
+- Round eight: join, simplify, vertex edit, deskew, supplier quotes, CSV exports, cover
+  letter. 444 passed, 0 failed, 5 ignored.
 
 ### 2026-11-16 - CLAUDE.md rewrite
 - CLAUDE.md cut from 335 to under 200 lines. The old changelog (section 9) is below, unchanged.
