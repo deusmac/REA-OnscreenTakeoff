@@ -11,6 +11,7 @@ pub mod change_orders;
 pub mod estimate;
 pub mod labor;
 pub mod markup;
+pub mod materials;
 pub mod qbp;
 pub mod qty;
 pub mod report;
@@ -28,6 +29,10 @@ pub use estimate::{
     LineResult, MaterialPrice, Options, Priced, Sub,
 };
 pub use markup::{Category, MarkupMethod, PerCategory, SectionMarkup};
+pub use materials::{
+    swap_material, Component, ContainerRound, MaterialRef, MaterialTotal, MaterialUse, Mixture,
+    SwapReport, SwapScope, UseKind, Variant,
+};
 pub use qbp::{from_qbp, from_qbp_with, ImportReport, QbpError, QbpMapping, Skipped};
 pub use qty::{QtyMethod, QtySource, Uom};
 pub use sov::{schedule_of_values, split_whole_dollars, SovGroup, SovLine};
@@ -90,4 +95,12 @@ pub enum BidError {
     Json(String),
     #[error("export: {0}")]
     Export(String),
+    #[error("item {item} has no size or style named {variant}")]
+    UnknownVariant { item: String, variant: String },
+    #[error("item {0} is part of its own mixture or chain")]
+    MixtureLoop(String),
+    #[error("mixture {0} needs a yield above zero")]
+    ZeroYield(String),
+    #[error("cannot swap: {0}")]
+    SwapIncompatible(String),
 }

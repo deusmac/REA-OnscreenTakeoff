@@ -57,6 +57,7 @@ pub fn add_item(est: &mut Estimate) -> usize {
         labor: None,
         oc_factors: None,
         default_height: None,
+        ..Default::default()
     });
     est.items.len() - 1
 }
@@ -82,6 +83,13 @@ pub fn delete_item(est: &mut Estimate, idx: usize) -> Result<usize, String> {
     }
     for a in &mut est.assemblies {
         a.lines.retain(|l| l.item != code);
+    }
+    // Mixture parts and chained items that named it go too (QB-05-004).
+    for it in &mut est.items {
+        if let Some(m) = &mut it.mixture {
+            m.parts.retain(|p| p.item != code);
+        }
+        it.chain.retain(|p| p.item != code);
     }
     Ok(before)
 }
@@ -109,6 +117,14 @@ pub fn rename_item(est: &mut Estimate, idx: usize, new: &str) -> Result<(), Stri
     for l in lines {
         if l.item == old {
             l.item = new.into();
+        }
+    }
+    for it in &mut est.items {
+        let mix = it.mixture.iter_mut().flat_map(|m| m.parts.iter_mut());
+        for p in mix.chain(it.chain.iter_mut()) {
+            if p.item == old {
+                p.item = new.into();
+            }
         }
     }
     Ok(())

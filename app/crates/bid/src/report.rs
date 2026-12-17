@@ -1,6 +1,7 @@
 //! Bid reports as an Excel workbook (spec section 14, QB-12-001 to QB-12-029): bid
-//! summary with unit selling prices, line detail, section markups, and bid totals with
-//! cost percentages and labor risk.
+//! summary with unit selling prices, line detail with mixture and chain parts, section
+//! markups, bid totals with cost percentages and labor risk, and the material bill with
+//! whole containers and extra quantity.
 
 use std::path::Path;
 
@@ -11,6 +12,7 @@ use crate::alternates::{
 };
 use crate::estimate::{Estimate, Priced};
 use crate::markup::Category;
+use crate::materials::{MaterialTotal, UseKind};
 use crate::sov::{schedule_of_values, SovGroup, SovLine};
 use crate::BidError;
 
@@ -93,6 +95,28 @@ pub fn book(p: &Priced) -> Book {
                 Cell::num(l.man_hours, 2),
                 Cell::Money(l.total),
             ]);
+            // Mixture components and chained items show under their line (QB-05-075).
+            for u in l.materials.iter().filter(|u| u.kind != UseKind::Own) {
+                let tag = if u.kind == UseKind::Part {
+                    "part"
+                } else {
+                    "adds"
+                };
+                detail.rows.push(vec![
+                    Cell::Empty,
+                    Cell::Empty,
+                    Cell::text(&u.item),
+                    Cell::text(format!("  {tag}: {}", u.description)),
+                    Cell::num(u.qty, 2),
+                    Cell::text(u.uom.label()),
+                    Cell::Empty,
+                    Cell::Money(u.cost),
+                    Cell::Empty,
+                    Cell::Empty,
+                    Cell::Empty,
+                    Cell::Empty,
+                ]);
+            }
         }
     }
 
@@ -219,8 +243,59 @@ pub fn book(p: &Priced) -> Book {
     }
 
     Book {
-        sheets: vec![summary, detail, sections, totals],
+        sheets: vec![
+            summary,
+            detail,
+            sections,
+            totals,
+            materials_sheet(&p.name, &p.bill),
+        ],
     }
+}
+
+/// The "Materials" sheet: one row per item and size or style, mixtures exploded, with
+/// containers bought and the extra quantity whole containers add (QB-09-011, QB-14-232).
+pub fn materials_sheet(name: &str, bill: &[MaterialTotal]) -> Sheet {
+    let mut s = Sheet {
+        name: "Materials".into(),
+        title: vec![format!("Materials: {name}")],
+        headers: [
+            "Item",
+            "Description",
+            "Qty needed",
+            "UOM",
+            "Containers",
+            "Qty bought",
+            "Extra",
+            "Material",
+        ]
+        .map(String::from)
+        .to_vec(),
+        rows: vec![],
+    };
+    for t in bill {
+        s.rows.push(vec![
+            Cell::text(&t.item),
+            Cell::text(&t.description),
+            Cell::num(t.qty, 2),
+            Cell::text(t.uom.label()),
+            t.containers.map_or(Cell::Empty, |c| Cell::num(c, 2)),
+            Cell::num(t.bought_qty, 2),
+            Cell::num(t.extra_qty, 2),
+            Cell::Money(t.cost),
+        ]);
+    }
+    s.rows.push(vec![
+        Cell::Bold("Total".into()),
+        Cell::Empty,
+        Cell::Empty,
+        Cell::Empty,
+        Cell::Empty,
+        Cell::Empty,
+        Cell::Empty,
+        Cell::Money(bill.iter().map(|t| t.cost).sum()),
+    ]);
+    s
 }
 
 /// Writes the report workbook.
@@ -332,7 +407,13 @@ mod tests {
         let mut wb: Xlsx<_> = open_workbook(&path).unwrap();
         assert_eq!(
             wb.sheet_names(),
-            vec!["Bid Summary", "Detail", "Section Markup", "Totals"]
+            vec![
+                "Bid Summary",
+                "Detail",
+                "Section Markup",
+                "Totals",
+                "Materials"
+            ]
         );
         let rows: Vec<Vec<Data>> = wb
             .worksheet_range("Totals")
@@ -352,6 +433,31 @@ mod tests {
             .map(|r| r.to_vec())
             .collect();
         assert_eq!(summary[3][1], Data::String("Wall type A 10 ft".into()));
+    }
+
+    /// QB-09-011: the Materials sheet shows whole containers and the extra quantity.
+    #[test]
+    fn materials_sheet_shows_containers() {
+        let mut e = crate::estimate::tests::sample();
+        e.items[1].material = Some(crate::MaterialPrice::PerContainer {
+            price: 19.2,
+            units: 32.0,
+        });
+        e.options.container_round = crate::ContainerRound::PerItem;
+        let p = e.price().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bid.xlsx");
+        write(&path, &p).unwrap();
+        let mut wb: Xlsx<_> = open_workbook(&path).unwrap();
+        let m = rows(&mut wb, "Materials");
+        let board = m
+            .iter()
+            .find(|r| r[0] == Data::String("GWB-58X".into()))
+            .unwrap();
+        // 2,100 SF in 32 SF sheets = 65.625, so 66 sheets and 12 SF extra.
+        assert_eq!(board[4], Data::Float(66.0));
+        assert_eq!(board[6], Data::Float(12.0));
+        assert_eq!(board[7], Data::Float(66.0 * 19.2));
     }
 
     fn rows(wb: &mut Xlsx<std::io::BufReader<std::fs::File>>, name: &str) -> Vec<Vec<Data>> {
@@ -384,6 +490,7 @@ mod tests {
                 "Detail",
                 "Section Markup",
                 "Totals",
+                "Materials",
                 "Proposal",
                 "Schedule of Values"
             ]

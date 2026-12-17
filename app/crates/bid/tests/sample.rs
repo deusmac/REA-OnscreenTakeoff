@@ -10,4 +10,8 @@ fn sample_estimate_prices() {
     assert!(p.bid_total > 0.0);
     assert!(p.bid_total > p.selling_subtotal);
     assert!(p.conditions.iter().all(|c| c.selling > 0.0));
+    // The material rules (sizes, mixtures, chains, container rounding) default off, so
+    // the bundled bid prices exactly as before.
+    assert_eq!((p.bid_total * 100.0).round() / 100.0, 45_740.59);
+    assert!(!p.bill.is_empty());
 }

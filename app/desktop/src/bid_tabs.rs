@@ -10,6 +10,7 @@ use rea_bid::{AlternateKind, CoStatus, SovGroup};
 use rea_bid::{Category, Estimate, InsertMode, MarkupMethod, MaterialPrice, QtyMethod, QtySource};
 
 use crate::bid_edit as be;
+use crate::bid_materials as bm;
 
 /// Which part of the Bid window shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -66,6 +67,8 @@ pub struct EditState {
     /// Exclusions text area, one per line; reloaded when the estimate's list differs.
     excl_buf: Option<String>,
     sov_group: SovGroup,
+    /// Item detail (sizes, mixture, chain) and the Material swap dialog.
+    pub mat: bm::MatState,
 }
 
 /// What a tab did this frame.
@@ -127,10 +130,22 @@ enum ItemAct {
 /// crew (QB-05-001, QB-05-016, QB-05-089 to QB-05-104).
 pub fn items_tab(ui: &mut egui::Ui, est: &mut Estimate, st: &mut EditState) -> Edit {
     let mut out = Edit::default();
-    if ui.button("Add item").clicked() {
-        let i = be::add_item(est);
-        out.ok(format!("Added item {}", est.items[i].code));
-    }
+    ui.horizontal(|ui| {
+        if ui.button("Add item").clicked() {
+            let i = be::add_item(est);
+            out.ok(format!("Added item {}", est.items[i].code));
+        }
+        ui.separator();
+        out.changed |= bm::rounding_combo(ui, est);
+        ui.separator();
+        if ui
+            .add_enabled(!est.items.is_empty(), egui::Button::new("Material swap..."))
+            .on_hover_text("Replace one item or size with another across the bid and reprice")
+            .clicked()
+        {
+            st.mat.swap_open = true;
+        }
+    });
     let classes: Vec<String> = est.payroll.iter().map(|p| p.name.clone()).collect();
     let uses: Vec<usize> = est
         .items
@@ -140,7 +155,7 @@ pub fn items_tab(ui: &mut egui::Ui, est: &mut Estimate, st: &mut EditState) -> E
     let mut act = None;
     egui::Grid::new("bid_items")
         .striped(true)
-        .num_columns(10)
+        .num_columns(12)
         .show(ui, |ui| {
             for h in [
                 "Code",
@@ -153,6 +168,7 @@ pub fn items_tab(ui: &mut egui::Ui, est: &mut Estimate, st: &mut EditState) -> E
                 "Per / units",
                 "Labor per hr",
                 "Crew",
+                "Sizes / mixture / chain",
                 "",
             ] {
                 ui.strong(h);
@@ -277,6 +293,13 @@ pub fn items_tab(ui: &mut egui::Ui, est: &mut Estimate, st: &mut EditState) -> E
                         ui.label("");
                     }
                 }
+                if ui
+                    .small_button(bm::summary(item))
+                    .on_hover_text("Edit sizes and styles, mixture parts and chained items")
+                    .clicked()
+                {
+                    st.mat.detail = Some(i);
+                }
                 let n = uses[i];
                 let hover = if n == 0 {
                     "Delete this item".to_string()
@@ -303,6 +326,15 @@ pub fn items_tab(ui: &mut egui::Ui, est: &mut Estimate, st: &mut EditState) -> E
             out.changed = true;
         }
         None => {}
+    }
+    for e in [
+        bm::detail_panel(ui, est, &mut st.mat),
+        bm::swap_window(ui.ctx(), est, &mut st.mat),
+    ] {
+        out.changed |= e.changed;
+        if e.msg.is_some() {
+            out.msg = e.msg;
+        }
     }
     out
 }
@@ -358,6 +390,7 @@ pub fn lines_tab(ui: &mut egui::Ui, est: &mut Estimate, st: &mut EditState) -> E
     }
     st.cond = st.cond.min(est.conditions.len() - 1);
     let codes: Vec<String> = est.items.iter().map(|i| i.code.clone()).collect();
+    let sizes: Vec<Vec<String>> = codes.iter().map(|c| bm::variant_names(est, c)).collect();
     ui.horizontal(|ui| {
         ui.label("Condition");
         egui::ComboBox::from_id_salt("bid_cond")
@@ -387,10 +420,11 @@ pub fn lines_tab(ui: &mut egui::Ui, est: &mut Estimate, st: &mut EditState) -> E
     let mut drop = None;
     egui::Grid::new("bid_lines")
         .striped(true)
-        .num_columns(9)
+        .num_columns(10)
         .show(ui, |ui| {
             for h in [
                 "Item",
+                "Size / style",
                 "Qty",
                 "Method",
                 "Height ft",
@@ -411,11 +445,20 @@ pub fn lines_tab(ui: &mut egui::Ui, est: &mut Estimate, st: &mut EditState) -> E
                     .selected_text(l.item.as_str())
                     .show_ui(ui, |ui| {
                         for code in &codes {
-                            *ch |= ui
+                            if ui
                                 .selectable_value(&mut l.item, code.clone(), code)
-                                .changed();
+                                .changed()
+                            {
+                                l.variant = None;
+                                *ch = true;
+                            }
                         }
                     });
+                let names = codes
+                    .iter()
+                    .position(|c| *c == l.item)
+                    .map_or(&[][..], |i| &sizes[i][..]);
+                *ch |= bm::line_variant(ui, li, names, &mut l.variant);
                 egui::ComboBox::from_id_salt(("line_q", li))
                     .width(40.0)
                     .selected_text(format!("Q{}", l.qty_source.index() + 1))
