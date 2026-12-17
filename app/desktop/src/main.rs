@@ -1,6 +1,8 @@
 // Hide the console window in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod bid_edit;
+mod bid_tabs;
 mod bid_ui;
 mod conditions_ui;
 mod doc;
