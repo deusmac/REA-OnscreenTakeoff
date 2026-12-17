@@ -19,6 +19,8 @@ pub enum Tool {
     Select,
     Draw(Id),
     Calibrate,
+    /// Two points on the overlay, then the two matching points on the page. OST-11-059.
+    AlignOverlay,
 }
 
 /// Keys pressed this frame while no text box has focus.
@@ -70,6 +72,32 @@ impl Default for Tools {
 }
 
 impl Tools {
+    /// Four clicks in page points: the first two sit on the overlay as currently drawn, so
+    /// they go back through the current alignment to get overlay page points. OST-11-059.
+    fn finish_align(&mut self, doc: &mut Doc, page: usize) {
+        let pts = std::mem::take(&mut self.points);
+        self.set(Tool::Select);
+        let Some(current) = doc.overlay(page).map(|o| o.align) else {
+            self.message = Some("This page has no overlay to align.".into());
+            return;
+        };
+        let Some(inv) = current.inverse() else {
+            self.message = Some("The overlay alignment cannot be undone; reset it first.".into());
+            return;
+        };
+        let on_overlay = [inv.apply(pts[0]), inv.apply(pts[1])];
+        self.message = Some(
+            match doc.align_overlay(page, on_overlay, [pts[2], pts[3]]) {
+                Ok(t) => format!(
+                    "Overlay aligned: scale {:.4}, rotation {:.2} degrees",
+                    t.scale,
+                    t.rotation.to_degrees()
+                ),
+                Err(e) => e,
+            },
+        );
+    }
+
     pub fn set(&mut self, tool: Tool) {
         self.tool = tool;
         self.points.clear();
@@ -166,8 +194,7 @@ impl Tools {
             .flatten()
             .map(at);
         let double = resp.double_clicked_by(egui::PointerButton::Primary);
-        if self.tool != Tool::Select && self.drawing(doc).is_none() && self.tool != Tool::Calibrate
-        {
+        if matches!(self.tool, Tool::Draw(_)) && self.drawing(doc).is_none() {
             self.set(Tool::Select); // the armed condition was deleted
         }
 
@@ -214,6 +241,20 @@ impl Tools {
                         self.calibrated = Some((a, b));
                         self.set(Tool::Select);
                     }
+                }
+                if keys.escape {
+                    self.set(Tool::Select);
+                }
+            }
+            Tool::AlignOverlay => {
+                if let Some(p) = click {
+                    self.points.push(p);
+                }
+                if self.points.len() == 4 {
+                    self.finish_align(doc, page);
+                }
+                if keys.backspace {
+                    self.points.pop();
                 }
                 if keys.escape {
                     self.set(Tool::Select);
@@ -329,6 +370,10 @@ impl Tools {
             .as_ref()
             .map(|s| s.real_per_page_unit);
         match (self.tool, scale) {
+            (Tool::AlignOverlay, _) => Some(format!(
+                "Align overlay: {} of 4 points (two on the overlay, then the same two on the page)",
+                pts.len()
+            )),
             (Tool::Calibrate, _) => Some(format!(
                 "Calibrate: click the second point ({:.1} pt so far)",
                 geom::polyline_len(&pts)

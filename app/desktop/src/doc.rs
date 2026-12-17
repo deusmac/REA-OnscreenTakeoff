@@ -10,6 +10,7 @@ use rea_core::model::{
 use rea_core::ost_totals::{
     OstCondition, OstJob, OstTakeoff, TypAreaCount, ZoneOutline, AREA, COUNT, LINEAR,
 };
+use rea_core::revisions::{self, DeltaKind, Fit, Similarity};
 
 use crate::quantities::{self, SummaryRow, ZoneSummaryRow};
 use rea_core::model::{PageZone, TypicalSetup};
@@ -200,12 +201,45 @@ pub struct OstSource {
     pub typ_area_counts: Vec<TypAreaCount>,
 }
 
+/// One page shown under or over another for comparison. OST-11-049 to OST-11-063: one
+/// single-page overlay per page, aligned to the base page by a two-point resize and align.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Overlay {
+    /// The page drawn as the overlay.
+    pub page_id: Id,
+    /// Maps overlay page points onto base page points. OST-11-059.
+    pub align: Similarity,
+    pub visible: bool,
+}
+
+/// What a sheet replacement did: how many takeoffs moved and how they fit the new page.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CarryReport {
+    pub moved: usize,
+    pub partly_outside: usize,
+    pub outside: usize,
+}
+
+/// One row of the revision delta window: a condition's primary quantity on two pages.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeltaRow {
+    pub condition_id: Id,
+    pub number: i64,
+    pub name: String,
+    pub unit: &'static str,
+    pub kind: DeltaKind,
+    pub before: f64,
+    pub after: f64,
+    pub delta: f64,
+}
+
 #[derive(Clone)]
 struct Snapshot {
     pages: Vec<Page>,
     conditions: Vec<Condition>,
     takeoffs: Vec<Takeoff>,
     typicals: TypicalSetup,
+    overlays: HashMap<Id, Overlay>,
 }
 
 pub struct Doc {
@@ -219,6 +253,10 @@ pub struct Doc {
     pub typicals: TypicalSetup,
     /// The Bid window's estimate, saved in the `.reaproj`. Outside undo history.
     pub estimate: Option<rea_bid::Estimate>,
+    /// Overlay per base page id (OST-11-049). In undo history.
+    // shortcut: not written to the .reaproj yet; add to project.rs save and load (with a
+    // store migration if it goes in rea-store) when overlays need to survive a reopen.
+    pub overlays: HashMap<Id, Overlay>,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     /// Bumped on every change; totals are recomputed when it moves.
@@ -237,6 +275,7 @@ impl Doc {
             ost: OstSource::default(),
             typicals: TypicalSetup::default(),
             estimate: None,
+            overlays: HashMap::new(),
             undo: Vec::new(),
             redo: Vec::new(),
             rev: 0,
@@ -262,6 +301,7 @@ impl Doc {
             conditions: self.conditions.clone(),
             takeoffs: self.takeoffs.clone(),
             typicals: self.typicals.clone(),
+            overlays: self.overlays.clone(),
         }
     }
 
@@ -270,6 +310,7 @@ impl Doc {
         self.conditions = s.conditions;
         self.takeoffs = s.takeoffs;
         self.typicals = s.typicals;
+        self.overlays = s.overlays;
         self.rev += 1;
     }
 
@@ -552,6 +593,7 @@ impl Doc {
             let tpl = self.ost.takeoffs.get(&t.id);
             if let Some((_, o)) = tpl.filter(|(g, _)| *g == t.geometry) {
                 takeoffs.push(OstTakeoff {
+                    page: t.page_id,
                     condition: t.condition_id,
                     negative: t.negative,
                     ..o.clone()
@@ -563,6 +605,7 @@ impl Doc {
             };
             let base = match tpl {
                 Some((_, o)) => OstTakeoff {
+                    page: t.page_id,
                     condition: t.condition_id,
                     negative: t.negative,
                     ..o.clone()
@@ -672,6 +715,195 @@ impl Doc {
             negative: false,
         });
         id
+    }
+
+    fn page_id(&self, page: usize) -> Result<Id, String> {
+        self.pages
+            .get(page)
+            .map(|p| p.id)
+            .ok_or_else(|| "That page no longer exists.".to_string())
+    }
+
+    /// The overlay on page index `page`, if any.
+    pub fn overlay(&self, page: usize) -> Option<&Overlay> {
+        self.overlays.get(&self.pages.get(page)?.id)
+    }
+
+    /// Show page `overlay` over page `page`, starting unaligned (identity). Replaces any
+    /// overlay the page had: one overlay per page. OST-11-049.
+    pub fn set_overlay(&mut self, page: usize, overlay: usize) -> Result<(), String> {
+        let base = self.page_id(page)?;
+        let over = self.page_id(overlay)?;
+        if base == over {
+            return Err("A page cannot overlay itself.".into());
+        }
+        self.checkpoint();
+        self.overlays.insert(
+            base,
+            Overlay {
+                page_id: over,
+                align: Similarity::IDENTITY,
+                visible: true,
+            },
+        );
+        Ok(())
+    }
+
+    /// Remove the overlay from page `page`. OST-11-049.
+    pub fn clear_overlay(&mut self, page: usize) {
+        let Ok(base) = self.page_id(page) else {
+            return;
+        };
+        if self.overlays.contains_key(&base) {
+            self.checkpoint();
+            self.overlays.remove(&base);
+        }
+    }
+
+    /// Turn the overlay on page `page` on or off. OST-11-049.
+    pub fn set_overlay_visible(&mut self, page: usize, visible: bool) {
+        let Ok(base) = self.page_id(page) else {
+            return;
+        };
+        if self
+            .overlays
+            .get(&base)
+            .is_some_and(|o| o.visible != visible)
+        {
+            self.checkpoint();
+            if let Some(o) = self.overlays.get_mut(&base) {
+                o.visible = visible;
+            }
+        }
+    }
+
+    /// Align the overlay on page `page`: two points picked on the overlay and the two
+    /// matching points on the base page. OST-11-059 (two-point resize), OST-11-049 to
+    /// OST-11-063 (align).
+    pub fn align_overlay(
+        &mut self,
+        page: usize,
+        on_overlay: [Point; 2],
+        on_page: [Point; 2],
+    ) -> Result<Similarity, String> {
+        let base = self.page_id(page)?;
+        if !self.overlays.contains_key(&base) {
+            return Err("This page has no overlay to align.".into());
+        }
+        let t = revisions::align_two_point(on_overlay, on_page)
+            .map_err(|e| format!("Cannot align: {e}."))?;
+        self.checkpoint();
+        if let Some(o) = self.overlays.get_mut(&base) {
+            o.align = t;
+        }
+        Ok(t)
+    }
+
+    /// Replace sheet: move every takeoff on page `old` onto page `new`, mapping each point
+    /// with `transform` (old page points to new page points), and report how many land
+    /// partly or fully off the new page. Takeoff ids, conditions and bid areas are kept.
+    /// OST-11-049 to OST-11-063 (overlay align), carry rule in `rea_core::revisions`.
+    // shortcut: off-page takeoffs are kept as they land, not trimmed or dropped; add a
+    // choice when the trim rule is specced.
+    pub fn replace_sheet(
+        &mut self,
+        old: usize,
+        new: usize,
+        transform: &Similarity,
+    ) -> Result<CarryReport, String> {
+        let old_id = self.page_id(old)?;
+        let new_id = self.page_id(new)?;
+        if old_id == new_id {
+            return Err("Pick a different page to replace this sheet with.".into());
+        }
+        self.can_draw(new)?;
+        let (w, h) = (self.pages[new].width, self.pages[new].height);
+        let moving: Vec<Takeoff> = self
+            .takeoffs
+            .iter()
+            .filter(|t| t.page_id == old_id)
+            .cloned()
+            .collect();
+        let carried = revisions::carry_takeoffs(&moving, transform, w, h)
+            .map_err(|e| format!("Cannot carry the takeoff: {e}."))?;
+        let mut report = CarryReport {
+            moved: carried.len(),
+            ..CarryReport::default()
+        };
+        if carried.is_empty() {
+            return Ok(report);
+        }
+        self.checkpoint();
+        let by_id: HashMap<Id, Geometry> = carried
+            .into_iter()
+            .map(|c| {
+                match c.fit {
+                    Fit::Inside => {}
+                    Fit::Partly => report.partly_outside += 1,
+                    Fit::Outside => report.outside += 1,
+                }
+                (c.takeoff.id, c.takeoff.geometry)
+            })
+            .collect();
+        for t in &mut self.takeoffs {
+            if let Some(g) = by_id.get(&t.id) {
+                t.page_id = new_id;
+                t.geometry = g.clone();
+            }
+        }
+        Ok(report)
+    }
+
+    /// Primary quantity (first result column) per condition on one page, in display units,
+    /// with the unit. Conditions with no takeoff on the page are left out.
+    fn page_quantities(&self, page_id: Id) -> Vec<(Id, f64, &'static str)> {
+        let mut job = self.job();
+        job.takeoffs.retain(|t| t.page == page_id);
+        let used: HashSet<Id> = job.takeoffs.iter().map(|t| t.condition).collect();
+        quantities::summary(&self.conditions, &job)
+            .into_iter()
+            .filter(|r| used.contains(&r.id))
+            .filter_map(|r| r.qty[0].map(|(q, u)| (r.id, q, u)))
+            .collect()
+    }
+
+    /// Revision delta: per-condition change of the primary quantity from page `before` to
+    /// page `after`, unchanged rows (within `tolerance`) left out. Uses
+    /// `rea_core::revisions::quantity_delta`; no ledger ID yet for the report itself.
+    pub fn revision_delta(
+        &self,
+        before: usize,
+        after: usize,
+        tolerance: f64,
+    ) -> Result<Vec<DeltaRow>, String> {
+        let b = self.page_quantities(self.page_id(before)?);
+        let a = self.page_quantities(self.page_id(after)?);
+        let units: HashMap<Id, &'static str> = b
+            .iter()
+            .chain(a.iter())
+            .map(|(id, _, u)| (*id, *u))
+            .collect();
+        let pairs = |v: &[(Id, f64, &'static str)]| -> Vec<(Id, f64)> {
+            v.iter().map(|(id, q, _)| (*id, *q)).collect()
+        };
+        let rows = revisions::quantity_delta(&pairs(&b), &pairs(&a), tolerance)
+            .map_err(|e| format!("Cannot compare: {e}."))?;
+        Ok(rows
+            .into_iter()
+            .map(|r| {
+                let c = self.condition(r.key);
+                DeltaRow {
+                    condition_id: r.key,
+                    number: c.map_or(0, |c| c.number),
+                    name: c.map_or_else(String::new, |c| c.name.clone()),
+                    unit: units.get(&r.key).copied().unwrap_or(""),
+                    kind: r.kind,
+                    before: r.before,
+                    after: r.after,
+                    delta: r.delta,
+                }
+            })
+            .collect())
     }
 }
 
@@ -925,5 +1157,154 @@ pub mod tests {
                 assert!((got - want).abs() < 1e-6, "{} slot {slot}", t.name);
             }
         }
+    }
+
+    /// `filled()` with page 1 given the same scale as page 0.
+    fn two_scaled() -> Doc {
+        let mut d = filled();
+        let s = d.pages[0].scale.clone().unwrap();
+        d.pages[1].scale = Some(s);
+        d
+    }
+
+    fn shift(tx: f64, ty: f64) -> Similarity {
+        Similarity {
+            tx,
+            ty,
+            ..Similarity::IDENTITY
+        }
+    }
+
+    // OST-11-049, OST-11-059
+    #[test]
+    fn overlay_set_align_toggle_and_undo() {
+        let mut d = filled();
+        assert!(d.set_overlay(0, 0).is_err());
+        assert!(d
+            .align_overlay(
+                0,
+                [pt(0.0, 0.0), pt(1.0, 0.0)],
+                [pt(0.0, 0.0), pt(2.0, 0.0)]
+            )
+            .is_err());
+        d.set_overlay(0, 1).unwrap();
+        let o = *d.overlay(0).unwrap();
+        assert_eq!(o.page_id, d.pages[1].id);
+        assert_eq!(o.align, Similarity::IDENTITY);
+        assert!(o.visible);
+        let t = d
+            .align_overlay(
+                0,
+                [pt(0.0, 0.0), pt(10.0, 0.0)],
+                [pt(5.0, 5.0), pt(25.0, 5.0)],
+            )
+            .unwrap();
+        assert!((t.scale - 2.0).abs() < 1e-12);
+        assert_eq!(d.overlay(0).unwrap().align, t);
+        // Coincident points are refused and change nothing.
+        assert!(d
+            .align_overlay(
+                0,
+                [pt(1.0, 1.0), pt(1.0, 1.0)],
+                [pt(0.0, 0.0), pt(1.0, 0.0)]
+            )
+            .is_err());
+        assert_eq!(d.overlay(0).unwrap().align, t);
+        d.set_overlay_visible(0, false);
+        assert!(!d.overlay(0).unwrap().visible);
+        assert!(d.undo());
+        assert!(d.overlay(0).unwrap().visible);
+        assert!(d.undo());
+        assert_eq!(d.overlay(0).unwrap().align, Similarity::IDENTITY);
+        d.clear_overlay(0);
+        assert!(d.overlay(0).is_none());
+        assert!(d.undo());
+        assert!(d.overlay(0).is_some());
+    }
+
+    // OST-11-049 to OST-11-063
+    #[test]
+    fn replace_sheet_moves_takeoff_and_keeps_totals() {
+        let mut d = two_scaled();
+        let before = d.summary();
+        let n = d.takeoffs.len();
+        let r = d.replace_sheet(0, 1, &shift(100.0, 100.0)).unwrap();
+        assert_eq!(
+            r,
+            CarryReport {
+                moved: n,
+                partly_outside: 0,
+                outside: 0
+            }
+        );
+        let new_id = d.pages[1].id;
+        assert!(d.takeoffs.iter().all(|t| t.page_id == new_id));
+        assert_eq!(d.takeoffs[3].geometry, Geometry::Point(pt(120.0, 110.0)));
+        // Same scale, translation only: totals unchanged.
+        let after = d.summary();
+        for i in 0..3 {
+            assert!((q(&after, i, 0) - q(&before, i, 0)).abs() < 1e-9);
+        }
+        assert!(d.undo());
+        assert!(d.takeoffs.iter().all(|t| t.page_id == d.pages[0].id));
+    }
+
+    // OST-11-049 to OST-11-063
+    #[test]
+    fn replace_sheet_reports_off_page_and_refuses_bad_targets() {
+        let mut d = two_scaled();
+        // Shift left by 50: the count at x=10 and x=20 go off the page; the 0..72 shapes
+        // straddle the edge.
+        let r = d.replace_sheet(0, 1, &shift(-50.0, 0.0)).unwrap();
+        assert_eq!(r.moved, 4);
+        assert_eq!(r.outside, 2);
+        assert_eq!(r.partly_outside, 2);
+        // Same page, unscaled target, missing page: errors, no change.
+        let mut d = filled();
+        let snapshot = d.takeoffs.clone();
+        assert!(d.replace_sheet(0, 0, &Similarity::IDENTITY).is_err());
+        assert!(d.replace_sheet(0, 1, &Similarity::IDENTITY).is_err());
+        assert!(d.replace_sheet(0, 9, &Similarity::IDENTITY).is_err());
+        assert_eq!(d.takeoffs, snapshot);
+        // Nothing on the old page: zero moved and no undo step.
+        let mut d = two_scaled();
+        let undo_before = d.can_undo();
+        let r = d.replace_sheet(1, 0, &Similarity::IDENTITY).unwrap();
+        assert_eq!(r, CarryReport::default());
+        assert_eq!(d.can_undo(), undo_before);
+    }
+
+    #[test]
+    fn revision_delta_reports_added_removed_changed() {
+        let mut d = two_scaled();
+        let ids: Vec<Id> = d.conditions.iter().map(|c| c.id).collect();
+        // Page 1: the linear at double length, one count, no area.
+        d.add_takeoff(
+            1,
+            ids[0],
+            Geometry::Polyline(vec![pt(0.0, 0.0), pt(144.0, 0.0), pt(144.0, 72.0)]),
+        )
+        .unwrap();
+        d.add_takeoff(1, ids[2], Geometry::Point(pt(5.0, 5.0)))
+            .unwrap();
+        let rows = d.revision_delta(0, 1, 1e-6).unwrap();
+        let row = |id: Id| rows.iter().find(|r| r.condition_id == id).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(row(ids[0]).kind, DeltaKind::Changed);
+        assert!((row(ids[0]).delta - 6.0).abs() < 1e-9);
+        assert_eq!(row(ids[0]).unit, "LF");
+        assert_eq!(row(ids[1]).kind, DeltaKind::Removed);
+        assert!((row(ids[1]).before - 16.0).abs() < 1e-9);
+        assert_eq!(row(ids[2]).kind, DeltaKind::Changed);
+        assert!((row(ids[2]).delta + 1.0).abs() < 1e-9);
+        // Reversed: the area is added.
+        let back = d.revision_delta(1, 0, 1e-6).unwrap();
+        assert!(back
+            .iter()
+            .any(|r| r.condition_id == ids[1] && r.kind == DeltaKind::Added));
+        // A page against itself: no rows. Bad tolerance or page: an error.
+        assert!(d.revision_delta(0, 0, 0.0).unwrap().is_empty());
+        assert!(d.revision_delta(0, 1, -1.0).is_err());
+        assert!(d.revision_delta(0, 9, 0.0).is_err());
     }
 }
