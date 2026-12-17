@@ -1719,6 +1719,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -2885,6 +2887,17 @@ dependencies = [
  "rust_xlsxwriter",
  "tempfile",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "rea-image"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "png",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tiff",
 ]
 
 [[package]]
