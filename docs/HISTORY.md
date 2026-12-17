@@ -26,6 +26,9 @@ Newest entry on top. Older entries are never deleted.
 - Round nine: Windows default-printer printing, CCITT G3 1D TIFF, deskew for PDF pages,
   Bid undo, supplier freight and tax posted, packages. 464 passed, 0 failed, 5 ignored.
   Windows clippy clean via the windows-gnu target.
+- Round ten: find text on a background thread (rea-pdf global Pdfium lock), 6-page render
+  cache, hot links to named views, CCITT G3 2D and G4 TIFF, printer and copies choice.
+  483 passed, 0 failed, 5 ignored.
 
 ### 2026-11-16 - CLAUDE.md rewrite
 - CLAUDE.md cut from 335 to under 200 lines. The old changelog (section 9) is below, unchanged.

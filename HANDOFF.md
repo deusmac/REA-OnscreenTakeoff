@@ -35,11 +35,11 @@ and it can open their job files (`.osp`, `.ost`, `.qbp`).
   cargo fmt --all --check
   ```
   `rea-pdf` tests need pdfium, which is bundled for Windows only, so they are skipped off Windows.
-  Last result: 464 passed, 0 failed, 5 ignored.
+  Last result: 483 passed, 0 failed, 5 ignored.
 - Windows-only code (printing) is type-checked from Linux with
   `rustup target add x86_64-pc-windows-gnu`, `apt install gcc-mingw-w64-x86-64`, then
   `cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings`
-  (clean as of round nine).
+  (clean as of round ten).
 - Sample bid without the UI: `cargo run -p rea-bid --example price -- crates/bid/examples/sample-estimate.json`
   (fictional job; bid total 45,740.59).
 - The UI has never been looked at on a screen by the cloud agents (no display there). Treat every
@@ -57,7 +57,7 @@ Crates in `app/crates`:
   (containers, sizes/styles, swap, mixtures, chains), supplier quotes, CSV exports, Excel reports
   incl. proposal and cover letter, `.qbp` import (`qbp.rs`, code meanings are guesses).
 - `ost`: reads `.osp`/`.ost` jobs. `quickbid`: reads `.qbp`. `pdf`: pdfium wrapper incl. page text.
-  `image`: PNG/JPG/TIFF plans (incl. black-and-white, palette and CCITT G3 1D), rotate, deskew.
+  `image`: PNG/JPG/TIFF plans (incl. black-and-white, palette and CCITT G3 1D and 2D, G4), rotate, deskew.
   `store`: `.reaproj` SQLite file (extras table holds JSON for newer features).
   `export`: Excel books and a hand-written PDF writer (`pdf_out.rs`).
 Desktop app in `app/desktop/src`:
@@ -84,7 +84,7 @@ attachments, multi-condition draw, zones of any shape, page repeats, typical gro
 overlays with two-point align and red/green compare, replace sheet with takeoff carried, revision
 quantity delta, annotations, legend, named views, hot links with Back/Forward, find text, page
 rotate, deskew (image and PDF plans), Summary with group by zone, Excel export, Print to PDF,
-Print to the Windows default printer, masters, packages (`.reapkg`).
+Print to a chosen Windows printer with copies, masters, packages (`.reapkg`).
 Bid: items, assemblies, payroll, crews, markups, alternates, change orders, schedule of values,
 proposal and cover letter, material rules, supplier quotes (freight and tax posted as other cost),
 CSV exports, `.qbp` import, undo and redo in the Bid window (Ctrl+Z, Ctrl+Y).
@@ -95,10 +95,15 @@ CSV exports, `.qbp` import, undo and redo in the Bid window (Ctrl+Z, Ctrl+Y).
   lengths) in `crates/bid/src/qbp.rs` is guessed and marked `shortcut`. Confirm on a real job.
 - Typical groups: the drawn original counts once plus each marker. OST may count group content
   only through markers. Check on a real job before trusting totals.
-- CCITT G3 2D (and G4) TIFF still return an error.
-- Printing sends the saved PDF to the Windows default printer; no printer or copies choice yet.
+- CCITT uncompressed fax mode still returns an error.
+- Printing was never tried on a real printer; copies re-run the job with a 2-second pause.
+- Page rendering still runs on the UI thread (6-page render cache helps); background render is a `shortcut` in viewer.rs.
+- rea-pdf now wraps every Pdfium call in one process-wide lock so find text can read pages on a
+  background thread. Not runtime-tested (no Pdfium on Linux); watch for hangs on the PC.
+- Find text caches page text by file path, so a plan replaced on disk under the same name shows
+  stale text until restart.
 - Bid undo: a half-typed cell edit is saved only when the field loses focus.
-- Hot links point at pages, not named views. Find text reads all pages on the UI thread.
+- Hot links can target a page or a named view.
 - `cargo test` round-trip test for stored floats is ignored off Windows; re-run on John's PC.
 - If an agent reads `AGENTS.md`: John's local untracked `AGENTS.md` is an old copy of CLAUDE.md.
   Rules here and in `CLAUDE.md` win.
@@ -107,9 +112,8 @@ CSV exports, `.qbp` import, undo and redo in the Bid window (Ctrl+Z, Ctrl+Y).
 1. John runs `run.bat`, opens a real OST job and a real `.qbp`, and lists what looks wrong. Fix those first.
 2. Confirm the `.qbp` code tables against Quick Bid's own report for the same job; re-run the OST
    parity tests on `E:\opentakeoff-study\corpus`.
-3. Performance: background text extraction and rendering, bigger jobs.
-4. Printer and copies choice; CCITT G3 2D and G4 TIFF.
-5. Multi-user database (shared jobs over a network folder or server).
+3. Performance: background page rendering (worker with its own Pdfium handle), bigger jobs.
+4. Multi-user database (shared jobs over a network folder or server).
 
-Next concrete step for an agent with no PC access: pick one item from 3 to 5, build it on the
+Next concrete step for an agent with no PC access: pick item 3 or 4, build it on the
 work branch with tests, push, and update sections 6 to 8 here.
