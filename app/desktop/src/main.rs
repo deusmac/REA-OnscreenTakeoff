@@ -401,6 +401,13 @@ impl Open {
             {
                 self.tools.set(Tool::Zone);
             }
+            if ui
+                .button("Attach (A)")
+                .on_hover_text("Attach a condition to the one selected takeoff")
+                .clicked()
+            {
+                self.tools.open_attach(&self.doc, self.viewer.page);
+            }
             ui.separator();
             let page = self.viewer.page;
             self.revs.controls(ui, &mut self.doc, &mut self.tools, page);
@@ -628,10 +635,7 @@ impl eframe::App for App {
                         Tool::AlignOverlay => "Align overlay".to_string(),
                         Tool::Zone => "Draw zone".to_string(),
                         Tool::Backout(_) => "Draw backout".to_string(),
-                        Tool::Draw(id) => o
-                            .doc
-                            .condition(id)
-                            .map_or(String::new(), |c| format!("Drawing {}", c.name)),
+                        Tool::Draw(id) => o.tools.draw_label(&o.doc, id),
                     };
                     ui.separator();
                     ui.label(tool);
@@ -797,6 +801,7 @@ impl eframe::App for App {
                                 rotate: i.modifiers.command && i.key_pressed(egui::Key::R),
                                 backout: none && i.key_pressed(egui::Key::B),
                                 snap_toggle: none && i.key_pressed(egui::Key::S),
+                                attach: none && i.key_pressed(egui::Key::A),
                             },
                             none && i.key_pressed(egui::Key::V),
                         )
@@ -900,6 +905,7 @@ impl eframe::App for App {
                 o.viewer
                     .paint_takeoffs(&painter, view, &o.doc, o.tools.selected);
                 o.tools.paint_selection(&painter, &o.viewer, view, &o.doc);
+                tools::paint_attachments(&painter, &o.viewer, view, &o.doc);
                 o.tools.paint(&painter, &o.viewer, view, &o.doc, hover);
                 o.markup.paint(&painter, &o.viewer, view, &o.doc, hover);
             });
@@ -916,6 +922,7 @@ impl eframe::App for App {
             o.summary_ui.zone_dialog(&ctx, &mut o.doc, &mut o.tools);
             let page = o.viewer.page;
             o.tools.rotate_dialog(&ctx, &mut o.doc, page);
+            o.tools.attach_dialog(&ctx, &mut o.doc);
             o.revs.window(&ctx, &o.doc, page);
             o.markup.window(&ctx, &mut o.doc, &mut o.viewer);
         }

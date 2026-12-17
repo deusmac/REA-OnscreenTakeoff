@@ -12,6 +12,9 @@ use crate::doc::Doc;
 use crate::geom;
 use crate::viewer::Viewer;
 
+mod attach;
+pub use attach::paint_attachments;
+
 /// Screen pixels within which a click hits a line, a point or a vertex.
 const HIT_PX: f64 = 6.0;
 
@@ -63,6 +66,10 @@ pub struct Keys {
     /// S: toggle point snap on and off.
     // shortcut: S key; no ledger ID for a point snap toggle yet.
     pub snap_toggle: bool,
+    /// A: attach a condition to the one selected takeoff (OST-05-040).
+    // shortcut: A key and a toolbar button instead of a right-click menu, since the right
+    // button pans; upgrade with a context menu that does not fight the pan.
+    pub attach: bool,
 }
 
 pub struct Tools {
@@ -105,6 +112,11 @@ pub struct Tools {
     /// Point snap radius in page units and the page shown, refreshed every frame.
     snap_radius: f64,
     snap_page: Option<Id>,
+    /// Conditions of a multi-condition takeoff (OST-06-065 to OST-06-070), two or more;
+    /// empty for a plain draw. The draw tool is armed with the first one.
+    pub multi: Vec<Id>,
+    /// The takeoff whose attach picker is open (OST-05-040).
+    pub attach_for: Option<Id>,
 }
 
 impl Default for Tools {
@@ -131,6 +143,8 @@ impl Default for Tools {
             point_snap: true,
             snap_radius: 0.0,
             snap_page: None,
+            multi: Vec::new(),
+            attach_for: None,
         }
     }
 }
@@ -216,6 +230,7 @@ impl Tools {
 
     pub fn set(&mut self, tool: Tool) {
         self.tool = tool;
+        self.multi.clear();
         self.points.clear();
         self.drag = None;
         if tool != Tool::Select {
@@ -386,6 +401,7 @@ impl Tools {
     /// The style being drawn, if the draw tool is armed with a live condition.
     fn drawing(&self, doc: &Doc) -> Option<(Id, ConditionStyle)> {
         match self.tool {
+            Tool::Draw(id) if self.multi.len() > 1 => Some((id, self.multi_style(doc)?)),
             Tool::Draw(id) => doc.condition(id).map(|c| (id, c.style)),
             _ => None,
         }
@@ -458,6 +474,12 @@ impl Tools {
             return;
         };
         let pts = std::mem::take(&mut self.points);
+        if self.multi.len() > 1 {
+            if !pts.is_empty() {
+                self.add_multi(doc, page, pts);
+            }
+            return;
+        }
         let geometry = match style {
             ConditionStyle::Linear if pts.len() >= 2 => Geometry::Polyline(pts),
             ConditionStyle::Area if pts.len() >= 3 => Geometry::Polygon {
@@ -498,6 +520,7 @@ impl Tools {
             .flatten()
             .map(at);
         let double = resp.double_clicked_by(egui::PointerButton::Primary);
+        self.prune_multi(doc);
         if matches!(self.tool, Tool::Draw(_)) && self.drawing(doc).is_none() {
             self.set(Tool::Select); // the armed condition was deleted
         }
@@ -512,6 +535,8 @@ impl Tools {
                     self.message = None;
                     if let Err(e) = doc.can_draw(page) {
                         self.message = Some(e);
+                    } else if style == Some(ConditionStyle::Count) && self.multi.len() > 1 {
+                        self.add_multi(doc, page, vec![p]);
                     } else if style == Some(ConditionStyle::Count) {
                         if let Err(e) = doc.add_takeoff(page, cid, Geometry::Point(p)) {
                             self.message = Some(e);
@@ -721,6 +746,9 @@ impl Tools {
                 }
                 if keys.backout {
                     self.start_backout(doc);
+                }
+                if keys.attach {
+                    self.open_attach(doc, page);
                 }
                 if keys.delete {
                     let ids = self.selected_ids(doc, page);

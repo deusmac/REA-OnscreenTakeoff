@@ -9,9 +9,6 @@ use rea_core::model::{ConditionStyle, Geometry, Id, Point, Takeoff};
 
 use super::Doc;
 
-// shortcut: the toolbar and key hooks that call these land with the next tools.rs pass;
-// until then only tests call them.
-#[cfg_attr(not(test), allow(dead_code))]
 fn style_of(g: &Geometry) -> ConditionStyle {
     match g {
         Geometry::Polyline(_) => ConditionStyle::Linear,
@@ -20,8 +17,65 @@ fn style_of(g: &Geometry) -> ConditionStyle {
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 impl Doc {
+    /// Conditions that may attach to the takeoff `parent` by style (`can_attach`), by
+    /// condition number. Size fit is checked only when one is picked.
+    pub fn attach_choices(&self, parent: Id) -> Vec<Id> {
+        let Some(p) = self.takeoffs.iter().find(|t| t.id == parent) else {
+            return Vec::new();
+        };
+        let parent_style = style_of(&p.geometry);
+        let mut out: Vec<(i64, Id)> = self
+            .conditions
+            .iter()
+            .filter(|c| can_attach(c.style, parent_style).is_ok())
+            .map(|c| (c.number, c.id))
+            .collect();
+        out.sort();
+        out.into_iter().map(|c| c.1).collect()
+    }
+
+    /// Live attachment links as (child, parent), both takeoffs present.
+    pub fn attachments(&self) -> impl Iterator<Item = (Id, Id)> + '_ {
+        self.typicals
+            .attachments
+            .iter()
+            .map(|(c, p)| (*c, *p))
+            .filter(|(c, p)| {
+                self.takeoffs.iter().any(|t| t.id == *c) && self.takeoffs.iter().any(|t| t.id == *p)
+            })
+    }
+
+    /// Drops links whose child or parent is gone, so a reused id never inherits one. Called
+    /// by the delete mutators after their checkpoint.
+    pub(super) fn prune_attachments(&mut self) {
+        let live: std::collections::HashSet<Id> = self.takeoffs.iter().map(|t| t.id).collect();
+        self.typicals
+            .attachments
+            .retain(|c, p| live.contains(c) && live.contains(p));
+    }
+
+    /// The OST parent uid a takeoff carries into `job()`: set for an attached count, so
+    /// `ost_totals` reads it as an area attachment (codes 12 and 33) or a wall opening
+    /// (OST-05-040, OST-05-023).
+    // shortcut: linear and area attachments keep no parent in the job, because
+    // `ost_totals` drops a linear child from its own total and reads an area child as a
+    // backout; they stay linked for the UI only. Upgrade when the OST rule for those is
+    // studied.
+    pub(super) fn job_parent(&self, t: &Takeoff) -> Option<Id> {
+        let parent = self.attached_parent(t.id)?;
+        if !matches!(t.geometry, Geometry::Point(_)) {
+            return None;
+        }
+        self.takeoffs.iter().find(|p| p.id == parent)?;
+        Some(
+            self.ost
+                .takeoffs
+                .get(&parent)
+                .map_or(parent, |(_, o)| o.uid),
+        )
+    }
+
     /// Attaches `condition` to the takeoff `parent` in one undo step. A count lands at the
     /// middle of the parent's first segment, or the vertex center of an area, and must fit
     /// there; a linear or area attachment follows the parent's shape. Returns the new id.
@@ -182,6 +236,7 @@ impl Doc {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rea_core::model::ResultKind;
 
     /// The shared sample doc with one linear, area and count condition (ids in that order).
     fn doc_with() -> (Doc, [Id; 3]) {
@@ -266,5 +321,77 @@ mod tests {
             .add_multi_takeoff(0, &[lin, area], vec![pt(0.0, 0.0)])
             .is_err());
         assert!(d.add_multi_takeoff(0, &[], vec![pt(0.0, 0.0)]).is_err());
+    }
+
+    /// Sets the area condition to show codes 11, 12 and 33 and sizes the count 24 in
+    /// square, then attaches one count to the 4 ft square area of the sample doc.
+    fn area_with_light() -> (Doc, Id, Id) {
+        let (mut d, [_lin, area, count]) = doc_with();
+        let mut a = d.condition(area).unwrap().clone();
+        a.results = [
+            Some(ResultKind::Area),
+            Some(ResultKind::AreaMinusAttachments),
+            Some(ResultKind::PerimeterPlusAttachments),
+        ];
+        d.put_condition(a);
+        let mut c = d.condition(count).unwrap().clone();
+        c.width = 24.0;
+        c.depth = 24.0;
+        d.put_condition(c);
+        let room = d
+            .takeoffs
+            .iter()
+            .find(|t| t.condition_id == area)
+            .unwrap()
+            .id;
+        let light = d.attach_condition(room, count).unwrap();
+        (d, room, light)
+    }
+
+    fn qty(d: &Doc, cond: usize, slot: usize) -> f64 {
+        let id = d.conditions[cond].id;
+        let rows = d.summary();
+        rows.iter().find(|r| r.id == id).unwrap().qty[slot]
+            .unwrap()
+            .0
+    }
+
+    // OST-05-023, OST-05-040: code 12 is area minus attachments, code 33 perimeter plus
+    // attachments.
+    #[test]
+    fn summary_reads_attachments_for_codes_12_and_33() {
+        let (d, _room, _light) = area_with_light();
+        // 4 ft square: 16 SF, 16 LF. The 2 ft square light: 4 SF, 8 LF.
+        assert!((qty(&d, 1, 0) - 16.0).abs() < 1e-9);
+        assert!((qty(&d, 1, 1) - 12.0).abs() < 1e-9);
+        assert!((qty(&d, 1, 2) - 24.0).abs() < 1e-9);
+        // The light still counts with its own condition: two loose counts plus one.
+        assert!((qty(&d, 2, 0) - 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn summary_without_attachment_matches_codes_11_and_15() {
+        let (mut d, _room, light) = area_with_light();
+        d.delete_takeoffs(&[light]);
+        assert!((qty(&d, 1, 1) - 16.0).abs() < 1e-9);
+        assert!((qty(&d, 1, 2) - 16.0).abs() < 1e-9);
+        // Undo brings the light and its link back.
+        d.undo();
+        assert!(d.attached_parent(light).is_some());
+        assert!((qty(&d, 1, 1) - 12.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_count_on_a_linear_does_not_change_the_wall() {
+        let (mut d, [lin, _area, count]) = doc_with();
+        let before = qty(&d, 0, 0);
+        let wall = d
+            .takeoffs
+            .iter()
+            .find(|t| t.condition_id == lin)
+            .unwrap()
+            .id;
+        d.attach_condition(wall, count).unwrap();
+        assert!((qty(&d, 0, 0) - before).abs() < 1e-9);
     }
 }

@@ -81,6 +81,12 @@ pub const RESULTS: &[(ConditionStyle, ResultKind, u32, &str)] = &[
     (ConditionStyle::Area, ResultKind::Perimeter, 15, "Perimeter"),
     (
         ConditionStyle::Area,
+        ResultKind::PerimeterPlusAttachments,
+        33,
+        "Perimeter plus attachments",
+    ),
+    (
+        ConditionStyle::Area,
         ResultKind::GridLength,
         16,
         "Grid length",
@@ -434,6 +440,7 @@ impl Doc {
         if n > 0 {
             self.checkpoint();
             self.takeoffs.retain(|t| !ids.contains(&t.id));
+            self.prune_attachments();
         }
         n
     }
@@ -685,6 +692,7 @@ impl Doc {
         self.checkpoint();
         self.conditions.retain(|c| c.id != id);
         self.takeoffs.retain(|t| t.condition_id != id);
+        self.prune_attachments();
     }
 
     /// Checks a condition before it is stored: name, unique number, finite sizes.
@@ -781,6 +789,7 @@ impl Doc {
                     condition: t.condition_id,
                     area: t.bid_area_id,
                     negative: t.negative,
+                    parent: self.job_parent(t),
                     ..Default::default()
                 },
             };

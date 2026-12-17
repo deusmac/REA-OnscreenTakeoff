@@ -120,7 +120,7 @@ impl ConditionsUi {
                 let qty = by_id
                     .get(&c.id)
                     .map_or(String::new(), |r| qty_text(r.qty[0]));
-                let armed = tools.tool == Tool::Draw(c.id);
+                let armed = tools.is_armed(c.id);
                 ui.horizontal(|ui| {
                     swatch(ui, c.color);
                     let text = format!("{}  {}  ({})", c.number, c.name, style_name(c.style));
@@ -136,7 +136,10 @@ impl ConditionsUi {
                         })
                         .inner;
                     if r.clicked() {
-                        picked = Some(c.id);
+                        // Ctrl+click adds the condition to a multi-condition takeoff
+                        // (OST-06-065 to OST-06-070).
+                        let ctrl = ui.input(|i| i.modifiers.command);
+                        picked = Some((c.id, ctrl));
                     }
                     if r.double_clicked() {
                         open_editor = Some(c.clone());
@@ -147,9 +150,13 @@ impl ConditionsUi {
                 });
             }
         });
-        if let Some(id) = picked {
+        if let Some((id, ctrl)) = picked {
             self.current = Some(id);
-            tools.set(Tool::Draw(id));
+            if ctrl {
+                tools.toggle_multi(id);
+            } else {
+                tools.set(Tool::Draw(id));
+            }
             tools.message = doc.can_draw(page).err();
         }
         if let Some(c) = open_editor {

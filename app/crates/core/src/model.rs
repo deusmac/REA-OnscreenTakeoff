@@ -107,6 +107,8 @@ pub enum ResultKind {
     AreaIgnoringBackouts,
     AreaMinusAttachments,
     Perimeter,
+    /// Perimeter plus the footprint perimeters of attached counts (code 33, OST-05-023).
+    PerimeterPlusAttachments,
     GridLength,
     TileCountAverage,
     TileCountVisible,
