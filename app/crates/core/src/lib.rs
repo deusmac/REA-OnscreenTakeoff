@@ -17,6 +17,7 @@ pub mod point_snap;
 pub mod revisions;
 pub mod rollup;
 pub mod scale;
+pub mod sheet_compare;
 pub mod snap;
 pub mod summary;
 pub mod text_find;
