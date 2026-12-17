@@ -1,0 +1,109 @@
+# HANDOFF - start here (any agent or person)
+
+Last updated: 2026-12-18 (Manila). Keep this file current: update the "Status" and "Next" sections
+at the end of every work session, then commit and push.
+
+Read in this order: this file, `CLAUDE.md` (binding rules, sections 5 and 10), `THINKING.md`,
+`docs/handoff-2026-12-17.md` (full gap list table), `docs/HISTORY.md` (session log).
+
+## 1. What REA is for
+REA (repo `deusmac/REA-OnscreenTakeoff`, app name OpenTakeoff) is John's own Windows desktop app
+that should do everything he uses On-Screen Takeoff (takeoff on plans) and Quick Bid (pricing the
+bid) for, in one program, so he can stop using both. Target: same workflow and the same numbers,
+and it can open their job files (`.osp`, `.ost`, `.qbp`).
+
+## 2. Hard rules (do not break)
+- Clean room. Match behavior from public docs, help pages, videos and John's own exports only.
+  Never decompile, disassemble, debug-attach or unpack the vendors' programs, and never copy their
+  code, icons, artwork, help text, product names or branding into the app. Paraphrase only.
+- Never commit raw job files, `.ost` data, answer-key CSVs or client data. Test data lives on
+  John's PC (`E:\opentakeoff-study\...`), not in git.
+- Don't change the repo's visibility (it is currently public; John knows).
+- Math goes in `rea-core` (or `rea-bid` for pricing). The UI only calls it.
+- Every change: `cargo fmt`, `cargo clippy -- -D warnings`, tests green. No em dashes or emoji in
+  code, docs or UI text.
+- Don't merge to the default branch without John saying so. Work on a branch and push.
+
+## 3. Build, run, test
+- Rust stable, Cargo workspace in `app/`. Desktop UI is egui/eframe 0.35.
+- Windows (John's PC): double-click `run.bat` in the repo root. It builds release and copies the
+  bundled `app/vendor/pdfium/pdfium.dll` next to the exe.
+- Tests anywhere (Linux cloud too), from `app/`:
+  ```
+  cargo test --workspace --exclude rea-pdf
+  cargo clippy --workspace --all-targets -- -D warnings
+  cargo fmt --all --check
+  ```
+  `rea-pdf` tests need pdfium, which is bundled for Windows only, so they are skipped off Windows.
+  Last result: 444 passed, 0 failed, 5 ignored.
+- Sample bid without the UI: `cargo run -p rea-bid --example price -- crates/bid/examples/sample-estimate.json`
+  (fictional job; bid total 45,740.59).
+- The UI has never been looked at on a screen by the cloud agents (no display there). Treat every
+  screen as untested until John has clicked through it.
+
+## 4. Architecture (where things live)
+Crates in `app/crates`:
+- `core` (`rea-core`): model, scale, linear/area/count rules, OST quantity totals (`ost_totals.rs`),
+  snap and point snap, edit and shape_edit (split, join, simplify, vertex edit), backouts,
+  attachments (codes 12 and 33), typicals and typical groups, zones (any simple polygon), rollup
+  and summary, revisions and overlay align, sheet_compare (old/new colors), annotations and hot
+  links, text_find, nav_history, estimate_tab, units parser.
+- `bid` (`rea-bid`): Quick Bid style pricing. qty methods, labor and crews, markups and
+  back-solve, takeoff sync, alternates, change orders, schedule of values, material rules
+  (containers, sizes/styles, swap, mixtures, chains), supplier quotes, CSV exports, Excel reports
+  incl. proposal and cover letter, `.qbp` import (`qbp.rs`, code meanings are guesses).
+- `ost`: reads `.osp`/`.ost` jobs. `quickbid`: reads `.qbp`. `pdf`: pdfium wrapper incl. page text.
+  `image`: PNG/JPG/TIFF plans (incl. black-and-white and palette), rotate, deskew.
+  `store`: `.reaproj` SQLite file (extras table holds JSON for newer features).
+  `export`: Excel books and a hand-written PDF writer (`pdf_out.rs`).
+Desktop app in `app/desktop/src`:
+- `main.rs` app shell and menus; `doc.rs` + `doc/` the open job and undo; `project.rs` open/save;
+  `viewer.rs`, `plan.rs`, `page_turn.rs`, `page_deskew.rs` page display; `tools.rs` + `tools/`
+  drawing and editing; `conditions_ui.rs`, `summary_ui.rs`, `quantities.rs` conditions and totals;
+  `bid_ui.rs`, `bid_tabs.rs`, `bid_edit.rs`, `bid_materials.rs`, `bid_quotes.rs` the Bid window;
+  `revisions_ui.rs` overlays; `annotations.rs`, `links.rs`, `find.rs` markup, hot links, Ctrl+F;
+  `print.rs`, `print_ui.rs` Print to PDF; `masters.rs`, `masters_ui.rs` master library;
+  `excel.rs` Summary export; `typical_ui.rs` typical groups.
+Specs we wrote (paraphrased): `docs/spec/ost-features.md`, `docs/spec/quickbid-features.md`.
+Evidence ledger IDs (OST-xx-yyy, QB-xx-yyy) are cited in code comments.
+
+## 5. Branch status
+- Work branch: `claude/rea-bid-engine-2026-12-17`. All work below is pushed there. Not merged.
+- Default branch on GitHub: `claude/rea-tools-software-analysis-rk9nak` (older, Phase 1 M0 to M4).
+  A draft pull request from the work branch into it lists the changes (do not merge without John).
+- Old local `claude/rea-wt-*` and `worktree-*` branches are spent helper branches; ignore them.
+
+## 6. Status (what is done)
+Takeoff: PDF and image plans, scale and calibrate, linear/area/count with heights, snap, point
+snap, split, join, simplify, vertex edit, multi-select, move, copy, paste, rotate, backouts,
+attachments, multi-condition draw, zones of any shape, page repeats, typical groups and markers,
+overlays with two-point align and red/green compare, replace sheet with takeoff carried, revision
+quantity delta, annotations, legend, named views, hot links with Back/Forward, find text, page
+rotate, deskew (image plans), Summary with group by zone, Excel export, Print to PDF, masters.
+Bid: items, assemblies, payroll, crews, markups, alternates, change orders, schedule of values,
+proposal and cover letter, material rules, supplier quotes, CSV exports, `.qbp` import.
+
+## 7. Known issues and guesses
+- Nothing has been run on screen. Expect layout and usability bugs.
+- `.qbp` import: the meaning of QuickBid's code tables (unit, quantity method, markup method,
+  lengths) in `crates/bid/src/qbp.rs` is guessed and marked `shortcut`. Confirm on a real job.
+- Typical groups: the drawn original counts once plus each marker. OST may count group content
+  only through markers. Check on a real job before trusting totals.
+- Deskew works on image plans only (not scanned PDFs, print or overlay renders).
+- Hot links point at pages, not named views. Find text reads all pages on the UI thread.
+- Supplier quote freight and tax are reported but not posted to the estimate.
+- Bid window edits have no undo.
+- `cargo test` round-trip test for stored floats is ignored off Windows; re-run on John's PC.
+- If an agent reads `AGENTS.md`: John's local untracked `AGENTS.md` is an old copy of CLAUDE.md.
+  Rules here and in `CLAUDE.md` win.
+
+## 8. Next, in priority order
+1. John runs `run.bat`, opens a real OST job and a real `.qbp`, and lists what looks wrong. Fix those first.
+2. Confirm the `.qbp` code tables against Quick Bid's own report for the same job; re-run the OST
+   parity tests on `E:\opentakeoff-study\corpus`.
+3. Direct printing to a printer (Windows print dialog), CCITT G3 TIFF, deskew for scanned PDFs.
+4. Packages (save and reuse a set of conditions and items as one unit), then multi-user database.
+5. Performance: background text extraction and rendering, bigger jobs.
+
+Next concrete step for an agent with no PC access: pick one item from 3 or 4, build it on the
+work branch with tests, push, and update sections 6 to 8 here.

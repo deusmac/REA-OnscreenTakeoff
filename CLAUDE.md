@@ -13,9 +13,9 @@ at the end of every session.
 - Relation to Pantheon (JC's own Rust takeoff tool, separate repo): this repo is the reference
   implementation. Pantheon pulls `rea-core`, `rea-ost`, `rea-quickbid` by git with a pinned `rev`.
   Read `docs/integration/pantheon.md` before touching public APIs of those crates.
-- Repo: GitHub `deusmac/REA-OnscreenTakeoff` (private). Active branch:
-  `claude/rea-tools-software-analysis-rk9nak` (checked out, in sync with origin, no PR). The local
-  `worktree-*` branches are old agent branches (most already merged); no other active work.
+- Repo: GitHub `deusmac/REA-OnscreenTakeoff` (currently public; leave visibility alone). Active
+  work branch: `claude/rea-bid-engine-2026-12-17` (pushed, not merged). Default branch:
+  `claude/rea-tools-software-analysis-rk9nak`. Cold start for any agent: `HANDOFF.md`.
 
 ## 2. How it is built
 Rust 1.94 (stable-x86_64-pc-windows-msvc), edition 2021, Cargo workspace in `app/`. UI: egui/eframe 0.35.
