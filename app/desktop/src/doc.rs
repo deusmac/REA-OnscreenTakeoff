@@ -4,8 +4,8 @@
 use std::collections::{HashMap, HashSet};
 
 use rea_core::model::{
-    BidArea, Condition, ConditionStyle, CountShape, Geometry, Id, Page, Project, ResultKind, Scale,
-    Takeoff,
+    BidArea, Condition, ConditionStyle, CountShape, Geometry, Id, Page, Point, Project, ResultKind,
+    Scale, Takeoff,
 };
 use rea_core::ost_totals::{
     OstCondition, OstJob, OstTakeoff, TypAreaCount, ZoneOutline, AREA, COUNT, LINEAR,
@@ -377,6 +377,32 @@ impl Doc {
         }
     }
 
+    /// Split a linear takeoff at the point on it nearest to `at` (OST-09-015). The first
+    /// half keeps the takeoff's id; the second half is a new takeoff with the same page,
+    /// condition, bid area and sign. Returns the new takeoff's id.
+    pub fn split_takeoff(&mut self, id: Id, at: Point, tolerance: f64) -> Result<Id, String> {
+        let t = self
+            .takeoffs
+            .iter()
+            .find(|t| t.id == id)
+            .ok_or("That takeoff no longer exists.")?;
+        let Geometry::Polyline(points) = &t.geometry else {
+            return Err("Only a linear takeoff can be split at a point.".into());
+        };
+        let (a, b) = rea_core::edit::split_polyline(points, at, tolerance)
+            .map_err(|e| format!("Cannot split here: {e}."))?;
+        let mut second = t.clone();
+        let new_id = self.next_id();
+        second.id = new_id;
+        second.geometry = Geometry::Polyline(b);
+        self.checkpoint();
+        if let Some(first) = self.takeoff_mut(id) {
+            first.geometry = Geometry::Polyline(a);
+        }
+        self.takeoffs.push(second);
+        Ok(new_id)
+    }
+
     pub fn new_condition(&self, style: ConditionStyle) -> Condition {
         let number = self.conditions.iter().map(|c| c.number).max().unwrap_or(0) + 1;
         let style_name = match style {
@@ -694,6 +720,28 @@ pub mod tests {
         assert!((q(&rows, 1, 1) - 16.0).abs() < 1e-9);
         // Count: 2 EA.
         assert!((q(&rows, 2, 0) - 2.0).abs() < 1e-9);
+    }
+
+    // OST-09-015
+    #[test]
+    fn split_linear_keeps_length_and_undoes() {
+        let mut d = filled();
+        let before = d.summary();
+        let id = d.takeoffs[0].id;
+        let n = d.takeoffs.len();
+        let new_id = d.split_takeoff(id, pt(36.0, 1.0), 2.0).unwrap();
+        assert_eq!(d.takeoffs.len(), n + 1);
+        let second = d.takeoffs.iter().find(|t| t.id == new_id).unwrap();
+        assert_eq!(second.condition_id, d.takeoffs[0].condition_id);
+        assert!((q(&d.summary(), 0, 0) - q(&before, 0, 0)).abs() < 1e-9);
+        assert!(d.undo());
+        assert_eq!(d.takeoffs.len(), n);
+        // Not linear, too far, or at an end: an error and no change.
+        let area = d.takeoffs[1].id;
+        assert!(d.split_takeoff(area, pt(36.0, 0.0), 2.0).is_err());
+        assert!(d.split_takeoff(id, pt(36.0, 30.0), 2.0).is_err());
+        assert!(d.split_takeoff(id, pt(0.0, 0.0), 2.0).is_err());
+        assert_eq!(d.takeoffs.len(), n);
     }
 
     #[test]
