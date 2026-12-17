@@ -35,15 +35,24 @@ and it can open their job files (`.osp`, `.ost`, `.qbp`).
   cargo fmt --all --check
   ```
   `rea-pdf` tests need pdfium, which is bundled for Windows only, so they are skipped off Windows.
-  Last result: 483 passed, 0 failed, 5 ignored.
+  Last result: 485 passed, 0 failed, 5 ignored.
 - Windows-only code (printing) is type-checked from Linux with
   `rustup target add x86_64-pc-windows-gnu`, `apt install gcc-mingw-w64-x86-64`, then
   `cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings`
   (clean as of round ten).
 - Sample bid without the UI: `cargo run -p rea-bid --example price -- crates/bid/examples/sample-estimate.json`
   (fictional job; bid total 45,740.59).
-- The UI has never been looked at on a screen by the cloud agents (no display there). Treat every
-  screen as untested until John has clicked through it.
+- Cloud smoke test (2026-12-17, Linux, Xvfb virtual screen): `apt install xvfb xdotool imagemagick
+  libxkbcommon-x11-0 libgl1 libegl1`, `cargo build --release -p rea-desktop`, `Xvfb :99 &`,
+  `DISPLAY=:99 target/release/rea-desktop /abs/path/plan.png`. Run `xdotool windowfocus` on the
+  window before typing, or keys do not arrive. PDFs do not open on Linux (Pdfium is bundled for
+  Windows only), so render a sheet to PNG with `pdftoppm -r 100 -png` first; the PNG keeps its DPI.
+  File dialogs (export, import) do not open there either.
+- What that test confirmed on a real sheet (CVGREE A101, 1/4" scale): plan opens, scale list,
+  new condition dialog, linear, area and count takeoff, Summary panel, Bid window pull from
+  takeoff, item entry, condition line, bid total. A 2'-7 1/2" printed dimension measured 2.53 ft
+  by hand click, so scale math is right. Not tested on screen: zones, typical groups, QuickBid
+  import, Excel export, printing, supplier quotes (all need a file dialog or a Windows PC).
 
 ## 4. Architecture (where things live)
 Crates in `app/crates`:
@@ -90,7 +99,10 @@ proposal and cover letter, material rules, supplier quotes (freight and tax post
 CSV exports, `.qbp` import, undo and redo in the Bid window (Ctrl+Z, Ctrl+Y).
 
 ## 7. Known issues and guesses
-- Nothing has been run on screen. Expect layout and usability bugs.
+- Only a cloud smoke test has been run on screen (section 3). Expect layout and usability bugs on Windows.
+- Mouse wheel pans the plan; Ctrl+wheel zooms (one notch jumps 75% to 250%). On-Screen Takeoff
+  zooms on the plain wheel. Ask John before changing it.
+- A plan opens at the zoom that fits the first window size and does not refit when the window grows.
 - `.qbp` import: the meaning of QuickBid's code tables (unit, quantity method, markup method,
   lengths) in `crates/bid/src/qbp.rs` is guessed and marked `shortcut`. Confirm on a real job.
 - Typical groups: the drawn original counts once plus each marker. OST may count group content

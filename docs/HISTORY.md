@@ -29,6 +29,9 @@ Newest entry on top. Older entries are never deleted.
 - Round ten: find text on a background thread (rea-pdf global Pdfium lock), 6-page render
   cache, hot links to named views, CCITT G3 2D and G4 TIFF, printer and copies choice.
   483 passed, 0 failed, 5 ignored.
+- Cloud smoke test on John's CVGREE A101 sheet under Xvfb: takeoff and Bid window work. Fixed
+  plan paths being refused off Windows (blank plan on Linux) and item pickers now show the
+  description beside the code. 485 passed, 0 failed, 5 ignored.
 
 ### 2026-11-16 - CLAUDE.md rewrite
 - CLAUDE.md cut from 335 to under 200 lines. The old changelog (section 9) is below, unchanged.

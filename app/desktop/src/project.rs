@@ -484,15 +484,29 @@ mod tests {
 pub(crate) fn local_plan_path(p: &str) -> bool {
     use std::path::{Component, Prefix};
     let path = Path::new(p);
-    // Only a drive letter prefix (C:\); UNC, verbatim and device prefixes in any slash mix fail.
-    matches!(path.components().next(), Some(Component::Prefix(pre)) if matches!(pre.kind(), Prefix::Disk(_)))
-        && path.is_absolute()
-        && !path.components().any(|c| matches!(c, Component::ParentDir))
+    let no_parent = !path.components().any(|c| matches!(c, Component::ParentDir));
+    if cfg!(windows) {
+        // Only a drive letter prefix (C:\); UNC, verbatim and device prefixes in any slash mix fail.
+        matches!(path.components().next(), Some(Component::Prefix(pre)) if matches!(pre.kind(), Prefix::Disk(_)))
+            && path.is_absolute()
+            && no_parent
+    } else {
+        // Off Windows (cloud checks, Linux builds) there are no drive letters: any absolute path.
+        path.is_absolute() && no_parent
+    }
 }
 
 #[cfg(test)]
 mod plan_path_tests {
     use super::local_plan_path;
+
+    #[test]
+    #[cfg(not(windows))]
+    fn unix_absolute_paths_open_but_relative_and_parent_paths_do_not() {
+        assert!(local_plan_path("/home/me/plans/a101.png"));
+        assert!(!local_plan_path("plans/a101.png"));
+        assert!(!local_plan_path("/home/me/../etc/a.pdf"));
+    }
 
     #[test]
     #[cfg_attr(not(windows), ignore = "Windows path prefixes parse only on Windows")]

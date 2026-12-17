@@ -395,6 +395,12 @@ pub fn lines_tab(ui: &mut egui::Ui, est: &mut Estimate, st: &mut EditState) -> E
     }
     st.cond = st.cond.min(est.conditions.len() - 1);
     let codes: Vec<String> = est.items.iter().map(|i| i.code.clone()).collect();
+    // The pickers show "code  description": a bare code like ITEM-1 says nothing on its own.
+    let labels: Vec<String> = est
+        .items
+        .iter()
+        .map(|i| item_label(&i.code, &i.description))
+        .collect();
     let sizes: Vec<Vec<String>> = codes.iter().map(|c| bm::variant_names(est, c)).collect();
     ui.horizontal(|ui| {
         ui.label("Condition");
@@ -449,9 +455,9 @@ pub fn lines_tab(ui: &mut egui::Ui, est: &mut Estimate, st: &mut EditState) -> E
                     .width(100.0)
                     .selected_text(l.item.as_str())
                     .show_ui(ui, |ui| {
-                        for code in &codes {
+                        for (code, label) in codes.iter().zip(&labels) {
                             if ui
-                                .selectable_value(&mut l.item, code.clone(), code)
+                                .selectable_value(&mut l.item, code.clone(), label)
                                 .changed()
                             {
                                 l.variant = None;
@@ -542,8 +548,8 @@ pub fn lines_tab(ui: &mut egui::Ui, est: &mut Estimate, st: &mut EditState) -> E
             .width(120.0)
             .selected_text(st.new_line_item.as_str())
             .show_ui(ui, |ui| {
-                for code in &codes {
-                    ui.selectable_value(&mut st.new_line_item, code.clone(), code);
+                for (code, label) in codes.iter().zip(&labels) {
+                    ui.selectable_value(&mut st.new_line_item, code.clone(), label);
                 }
             });
         if ui
@@ -1137,5 +1143,30 @@ mod tests {
         pc_set(&mut p, Some(Category::Labor), 2.0);
         assert_eq!(pc_get(&p, Some(Category::Labor)), 2.0);
         assert_eq!(pc_get(&p, None), 5.0);
+    }
+}
+
+/// Picker text for an item: its code, then its description when it has one.
+fn item_label(code: &str, description: &str) -> String {
+    let d = description.trim();
+    if d.is_empty() || d == code {
+        code.to_string()
+    } else {
+        format!("{code}  {d}")
+    }
+}
+
+#[cfg(test)]
+mod item_label_tests {
+    use super::item_label;
+
+    #[test]
+    fn shows_description_after_code_when_present() {
+        assert_eq!(
+            item_label("ITEM-1", "Wall framing+GWB"),
+            "ITEM-1  Wall framing+GWB"
+        );
+        assert_eq!(item_label("ITEM-1", "  "), "ITEM-1");
+        assert_eq!(item_label("GWB", "GWB"), "GWB");
     }
 }

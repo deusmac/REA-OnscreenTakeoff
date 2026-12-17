@@ -186,13 +186,13 @@ Data and systems:
 ## 11. Status
 Phase 1 nearly done: M0 to M4 built; OST quantity rules match 99.82% of 46,173 stored quantities;
 OST (37 of 38 .osp) and QuickBid (17 of 17 .qbp) readers work. Branch
-`claude/rea-bid-engine-2026-12-17` (rounds one to ten, 483 tests) added the `rea-bid` engine and
+`claude/rea-bid-engine-2026-12-17` (rounds one to ten plus a cloud smoke test, 485 tests) added the `rea-bid` engine and
 Bid window (editing, alternates, change orders, proposal, .qbp import, material rules), Excel and
 PDF output, snaps, multi-select and edit, backouts, zones of any simple shape, typical groups,
 overlays with compare colors, revisions, annotations, hot links, find text, attachments, page
 rotate, image and TIFF plans, masters, packages, printer printing, Bid undo,
-background find text, G4 TIFF. None of it seen on
-screen yet. Not built: multi-user. Traps 3:
+background find text, G4 TIFF. Cloud smoke test on
+screen passed for takeoff and Bid basics (HANDOFF.md section 3); not yet seen on Windows. Not built: multi-user. Traps 3:
 `float_roundtrip` now on; re-run the ignored round-trip test on JC's PC. Plan and gap list:
 `docs/handoff-2026-12-17.md`.
 JC owes: one reference export of a real job (OST Summary and Estimate, QuickBid bid summary) into `reference/`.
