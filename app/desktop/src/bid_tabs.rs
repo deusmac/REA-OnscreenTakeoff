@@ -108,6 +108,8 @@ enum ItemAct {
     Labor(usize, bool),
 }
 
+// shortcut: one table row per item; OC factors, default height and labor code are
+// edited only through JSON import for now.
 /// Items: code, description, UOM, section, waste, material price, labor production and
 /// crew (QB-05-001, QB-05-016, QB-05-089 to QB-05-104).
 pub fn items_tab(ui: &mut egui::Ui, est: &mut Estimate, st: &mut EditState) -> Edit {
@@ -522,6 +524,8 @@ pub fn lines_tab(ui: &mut egui::Ui, est: &mut Estimate, st: &mut EditState) -> E
 }
 
 /// Reads the shown category, or Material when all five edit together.
+// shortcut: "All five" shows the Material value and overwrites every category on edit;
+// pick one category to see or keep mixed values.
 fn pc_get(p: &rea_bid::PerCategory, cat: Option<Category>) -> f64 {
     p.get(cat.unwrap_or(Category::Material))
 }
