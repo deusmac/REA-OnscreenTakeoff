@@ -134,6 +134,42 @@ impl Default for QbpMapping {
     }
 }
 
+/// QuickBid stores condition quantities in base units: tenths of a millimetre for length,
+/// their square for area and cube for volume, plain counts for EA. Checked on a real bid:
+/// 639670.806 stored for 209.87 LF, the length REA measures for the same takeoff.
+fn base_units_per(uom: Option<Uom>) -> f64 {
+    let ft = TENTHS_MM_PER_FOOT;
+    match uom {
+        None | Some(Uom::EA) => 1.0,
+        Some(Uom::IN) => ft / 12.0,
+        Some(Uom::LF) => ft,
+        Some(Uom::LY) => ft * 3.0,
+        Some(Uom::IN2) => (ft / 12.0).powi(2),
+        Some(Uom::SF) => ft * ft,
+        Some(Uom::SY) => ft * ft * 9.0,
+        Some(Uom::SQ) => ft * ft * 100.0,
+        Some(Uom::CF) => ft.powi(3),
+        Some(Uom::CY) => ft.powi(3) * 27.0,
+        Some(Uom::MM) => 10.0,
+        Some(Uom::M) => 10_000.0,
+        Some(Uom::MM2) => 100.0,
+        Some(Uom::M2) => 1e8,
+        Some(Uom::MM3) => 1_000.0,
+        Some(Uom::M3) => 1e12,
+    }
+}
+
+/// `code`, or `code (2)`, `code (3)`, ... when it is already taken.
+fn unique_code(code: &str, taken: impl Fn(&str) -> bool) -> String {
+    if !taken(code) {
+        return code.to_string();
+    }
+    (2..)
+        .map(|n| format!("{code} ({n})"))
+        .find(|c| !taken(c))
+        .expect("an unused number exists")
+}
+
 /// Converts a package with the default (guessed) code mapping.
 pub fn from_qbp(model: &BidPackage) -> Result<(Estimate, ImportReport), QbpError> {
     from_qbp_with(model, &QbpMapping::default())
@@ -187,8 +223,9 @@ pub fn from_qbp_with(
         }
         let mut uoms = [None; 3];
         for (slot, code) in c.uom.iter().enumerate() {
-            if let Some(code) = code {
-                uoms[slot] = map.uom.get(code).copied();
+            // -1 is QuickBid's "no unit" for an unused quantity slot.
+            if let Some(code) = code.filter(|c| *c >= 0) {
+                uoms[slot] = map.uom.get(&code).copied();
                 if uoms[slot].is_none() {
                     rep.skip(
                         "BidConditions",
@@ -204,11 +241,14 @@ pub fn from_qbp_with(
             .iter()
             .filter(|a| a.bid_condition_uid == c.uid)
         {
-            // shortcut: an area row's quantity is multiplied by its Count (typical areas).
-            let count = num("BidAreaConditions", &a.uid, "Count", a.count)?.unwrap_or(1.0);
+            // shortcut: an area row's quantity is multiplied by its Count (typical areas);
+            // a Count of 0 or less (every row of a real bid) means no multiplier.
+            let count = num("BidAreaConditions", &a.uid, "Count", a.count)?
+                .filter(|c| *c > 0.0)
+                .unwrap_or(1.0);
             for (slot, q) in a.quantity.iter().enumerate() {
                 let q = num("BidAreaConditions", &a.uid, "Quantity", *q)?.unwrap_or(0.0);
-                quantities[slot] += q * count;
+                quantities[slot] += q * count / base_units_per(uoms[slot]);
             }
         }
         let height = num("BidConditions", &c.uid, "Height", c.height)?.unwrap_or(0.0);
@@ -365,12 +405,12 @@ impl ItemConv<'_> {
             if it.code.trim().is_empty() {
                 return Err(QbpError::EmptyItemCode(it.uid.clone()));
             }
-            if !codes.insert(it.code.clone()) {
-                return Err(QbpError::DuplicateItemCode(it.code.clone()));
-            }
-            let Some(item) = self.item(it, None, rep)? else {
+            let Some(mut item) = self.item(it, None, rep)? else {
                 continue;
             };
+            // QuickBid does not keep item codes unique; a repeat gets a number (" (2)").
+            item.code = unique_code(&item.code, |c| codes.contains(c));
+            codes.insert(item.code.clone());
             self.by_uid.insert(it.uid.clone(), self.items.len());
             self.items.push(item);
         }
@@ -418,7 +458,9 @@ impl ItemConv<'_> {
             if let Some(p) = num(st, &s.uid, "LabProd", s.lab_prod)? {
                 prod = Some(p);
             }
-            code = format!("{} {}", it.code, s.name);
+            // A blank size name (common: 89 of 150 sizes in one real bid) leaves the code
+            // bare; `item_code` numbers it when it repeats another code.
+            code = format!("{} {}", it.code, s.name).trim().to_string();
         }
         let waste_pct = waste.unwrap_or(0.0);
         if waste_pct < 0.0 {
@@ -431,7 +473,7 @@ impl ItemConv<'_> {
         let labor = match prod.filter(|p| *p > 0.0) {
             None => None,
             Some(per_hour) => {
-                let crew = self.crew(&it.uid);
+                let crew = self.crew(it);
                 if crew.is_empty() {
                     rep.skip(
                         t,
@@ -465,21 +507,41 @@ impl ItemConv<'_> {
     }
 
     /// Crew from `BidItemInstallers` raw rows for an item.
-    // shortcut: column names guessed (`BidItemUID`, `BidWageUID`, count in `Quantity` or
-    // `Count`, default 1); rows naming an unknown wage are dropped.
-    fn crew(&self, item_uid: &str) -> Vec<CrewMember> {
+    // Real packages (QuickBid 4.x): a row names `PayClassUID` and a `Crew` count; the wage is
+    // the `BidWages` row with that pay class and the item's `WageTypeUID`. Older guessed
+    // columns (`BidWageUID`, count in `Quantity` or `Count`) are still read. Rows naming an
+    // unknown wage are dropped.
+    fn crew(&self, it: &BidItem) -> Vec<CrewMember> {
         let Some(rows) = self.model.other_tables.get("BidItemInstallers") else {
             return Vec::new();
         };
+        let wage_type = it.extras.get("WageTypeUID").map(|v| v.trim());
         rows.iter()
-            .filter(|r| r.get("BidItemUID").map(String::as_str) == Some(item_uid))
+            .filter(|r| r.get("BidItemUID").map(String::as_str) == Some(it.uid.as_str()))
             .filter_map(|r: &Extras| {
-                let class = wage_name(r.get("BidWageUID")?);
+                let wage_uid = match r.get("BidWageUID") {
+                    Some(w) => w.clone(),
+                    None => {
+                        let class = r.get("PayClassUID")?.trim();
+                        let mut same_class = self
+                            .model
+                            .wages
+                            .iter()
+                            .filter(|w| w.pay_class_uid.trim() == class);
+                        let w = match wage_type {
+                            Some(t) => same_class.find(|w| w.wage_type_uid.trim() == t),
+                            None => same_class.next(),
+                        }?;
+                        w.uid.clone()
+                    }
+                };
+                let class = wage_name(&wage_uid);
                 if !self.payroll_names.contains(&class) {
                     return None;
                 }
                 let count = r
-                    .get("Quantity")
+                    .get("Crew")
+                    .or_else(|| r.get("Quantity"))
                     .or_else(|| r.get("Count"))
                     .and_then(|v| v.trim().parse::<f64>().ok())
                     .filter(|c| c.is_finite() && *c > 0.0)
@@ -518,13 +580,11 @@ impl ItemConv<'_> {
             .model
             .item(&d.bid_item_uid)
             .expect("indexed item exists");
-        let Some(item) = self.item(it, Some(size), rep)? else {
+        let Some(mut item) = self.item(it, Some(size), rep)? else {
             return Ok(None);
         };
+        item.code = unique_code(&item.code, |c| self.items.iter().any(|i| i.code == c));
         let code = item.code.clone();
-        if self.items.iter().any(|i| i.code == code) {
-            return Err(QbpError::DuplicateItemCode(code));
-        }
         self.by_size
             .insert(d.bid_item_size_uid.clone(), self.items.len());
         self.items.push(item);
@@ -554,6 +614,20 @@ impl ItemConv<'_> {
             .or(raw.and_then(|i| i.on_center))
             .unwrap_or(0.0);
         line.on_center = oc / TENTHS_MM_PER_FOOT;
+        // shortcut: QuickBid keeps an on-center of 0 on plain per-unit lines (a real bid's
+        // blocking line); read it as no spacing division, not as an error (QB-05-040).
+        if let QtyMethod::Standard {
+            horizontal,
+            continuous: false,
+        } = line.method
+        {
+            if line.on_center <= 0.0 {
+                line.method = QtyMethod::Standard {
+                    horizontal,
+                    continuous: true,
+                };
+            }
+        }
         if let Some(l) = num(t, &d.uid, "Layers", d.layers)?
             .or(raw.and_then(|i| i.layers))
             .filter(|l| *l > 0.0)
@@ -728,13 +802,15 @@ mod tests {
                     uid: "200".into(),
                     bid_condition_uid: "100".into(),
                     count: Some(2.0),
-                    quantity: [Some(50.0), Some(550.0), None],
+                    // 50 LF and 550 SF in QuickBid's base units (tenths of a millimetre).
+                    quantity: [Some(50.0 * 3048.0), Some(550.0 * 3048.0 * 3048.0), None],
                     ..Default::default()
                 },
                 AreaCondition {
                     uid: "201".into(),
                     bid_condition_uid: "100".into(),
-                    quantity: [Some(10.0), None, None],
+                    count: Some(0.0),
+                    quantity: [Some(10.0 * 3048.0), None, None],
                     ..Default::default()
                 },
             ],
@@ -807,6 +883,65 @@ mod tests {
         assert!(p.bid_total > 0.0);
     }
 
+    // QB-05-098, QB-03-013: real packages name the installer by pay class and crew size;
+    // the wage is that pay class's row for the item's wage type.
+    #[test]
+    fn crew_by_pay_class_and_wage_type() {
+        let mut pkg = wall();
+        pkg.wages = vec![
+            Wage {
+                uid: "60".into(),
+                pay_class_uid: "7".into(),
+                wage_type_uid: "4".into(),
+                base_wage: Some(20.0),
+                ..Default::default()
+            },
+            Wage {
+                uid: "61".into(),
+                pay_class_uid: "7".into(),
+                wage_type_uid: "6".into(),
+                base_wage: Some(30.0),
+                ..Default::default()
+            },
+        ];
+        pkg.items[1]
+            .extras
+            .insert("WageTypeUID".to_string(), "6".to_string());
+        pkg.other_tables.insert(
+            "BidItemInstallers".to_string(),
+            vec![Extras::from([
+                ("BidItemUID".to_string(), "2".to_string()),
+                ("PayClassUID".to_string(), "7".to_string()),
+                ("Crew".to_string(), "3".to_string()),
+            ])],
+        );
+        let (e, rep) = from_qbp(&pkg).unwrap();
+        let lab = e.item("GWB").unwrap().labor.as_ref().unwrap();
+        assert_eq!(lab.crew[0].class, "QB wage 61");
+        close(lab.crew[0].count, 3.0);
+        assert!(rep
+            .skipped
+            .iter()
+            .all(|s| !s.reason.contains("no installer")));
+    }
+
+    // QB-05-040: an on-center of 0 on a per-unit line prices the condition quantity as is.
+    #[test]
+    fn zero_on_center_line_prices_without_spacing() {
+        let mut pkg = wall();
+        pkg.details[1].on_center = Some(0.0);
+        let (e, _) = from_qbp(&pkg).unwrap();
+        let stud = &e.conditions[0].lines[0];
+        assert_eq!(
+            stud.method,
+            QtyMethod::Standard {
+                horizontal: false,
+                continuous: true
+            }
+        );
+        assert!(e.price().is_ok());
+    }
+
     // QB-01-036, QB-05-041: unknown UOM and method codes are reported, not guessed.
     #[test]
     fn unknown_codes_are_reported() {
@@ -861,6 +996,42 @@ mod tests {
         assert_eq!(e.conditions[0].lines[0].item, "STUD 3-5/8");
     }
 
+    // QB-05-089: QuickBid allows two sizes of one item with blank names and different
+    // prices (seen in a real bid); each keeps its own price under a numbered code.
+    #[test]
+    fn blank_named_sizes_of_one_item_import_side_by_side() {
+        let mut pkg = wall();
+        for (uid, price) in [("300", 525.0), ("301", 0.0)] {
+            pkg.item_sizes.push(ItemSize {
+                uid: uid.into(),
+                bid_item_uid: "1".into(),
+                name: String::new(),
+                mat_price: Some(price),
+                ..Default::default()
+            });
+        }
+        let mut second = pkg.details[1].clone();
+        second.uid = "12".into();
+        second.bid_item_size_uid = "301".into();
+        pkg.details[1].bid_item_size_uid = "300".into();
+        pkg.details.push(second);
+        let (e, _) = from_qbp(&pkg).unwrap();
+        let price = |code: &str| match e.item(code).unwrap().material {
+            Some(MaterialPrice::PerUnit { price, .. }) => price,
+            ref other => panic!("{other:?}"),
+        };
+        assert_eq!(price("STUD"), 350.0);
+        assert_eq!(price("STUD (2)"), 525.0);
+        assert_eq!(price("STUD (3)"), 0.0);
+        let mut lines: Vec<&str> = e.conditions[0]
+            .lines
+            .iter()
+            .map(|l| l.item.as_str())
+            .collect();
+        lines.sort_unstable();
+        assert_eq!(lines, ["GWB", "STUD (2)", "STUD (3)"]);
+    }
+
     // QB-08-055 to QB-08-063, QB-02-029: markups, equipment and unread tables.
     #[test]
     fn maps_markups_charges_and_lists_unread_tables() {
@@ -913,9 +1084,11 @@ mod tests {
         );
         let mut pkg = wall();
         pkg.items[1].code = "STUD".into();
-        assert_eq!(
-            from_qbp(&pkg).unwrap_err(),
-            QbpError::DuplicateItemCode("STUD".into())
+        let (est, _) = from_qbp(&pkg).unwrap();
+        let codes: Vec<&str> = est.items.iter().map(|i| i.code.as_str()).collect();
+        assert!(
+            codes.contains(&"STUD") && codes.contains(&"STUD (2)"),
+            "{codes:?}"
         );
         let mut pkg = wall();
         pkg.markups.push(Markup {

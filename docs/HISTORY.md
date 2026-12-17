@@ -29,9 +29,13 @@ Newest entry on top. Older entries are never deleted.
 - Round ten: find text on a background thread (rea-pdf global Pdfium lock), 6-page render
   cache, hot links to named views, CCITT G3 2D and G4 TIFF, printer and copies choice.
   483 passed, 0 failed, 5 ignored.
-- Cloud smoke test on John's CVGREE A101 sheet under Xvfb: takeoff and Bid window work. Fixed
+- Cloud smoke test on a real floor plan sheet under Xvfb: takeoff and Bid window work. Fixed
   plan paths being refused off Windows (blank plan on Linux) and item pickers now show the
   description beside the code. 485 passed, 0 failed, 5 ignored.
+- Real job check (one OST + QuickBid pair, client files kept out of git): quantities match on
+  14 of 15 conditions. Fixed four `.qbp` import bugs (repeat item codes, Count 0, base units,
+  pay-class crew rows) plus on-center 0 and UOM -1. Pricing still far off; see HANDOFF section 7.
+  488 passed, 0 failed, 5 ignored.
 
 ### 2026-11-16 - CLAUDE.md rewrite
 - CLAUDE.md cut from 335 to under 200 lines. The old changelog (section 9) is below, unchanged.

@@ -35,7 +35,7 @@ and it can open their job files (`.osp`, `.ost`, `.qbp`).
   cargo fmt --all --check
   ```
   `rea-pdf` tests need pdfium, which is bundled for Windows only, so they are skipped off Windows.
-  Last result: 485 passed, 0 failed, 5 ignored.
+  Last result: 488 passed, 0 failed, 5 ignored.
 - Windows-only code (printing) is type-checked from Linux with
   `rustup target add x86_64-pc-windows-gnu`, `apt install gcc-mingw-w64-x86-64`, then
   `cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings`
@@ -48,7 +48,7 @@ and it can open their job files (`.osp`, `.ost`, `.qbp`).
   window before typing, or keys do not arrive. PDFs do not open on Linux (Pdfium is bundled for
   Windows only), so render a sheet to PNG with `pdftoppm -r 100 -png` first; the PNG keeps its DPI.
   File dialogs (export, import) do not open there either.
-- What that test confirmed on a real sheet (CVGREE A101, 1/4" scale): plan opens, scale list,
+- What that test confirmed on a real sheet (a floor plan at 1/4" scale): plan opens, scale list,
   new condition dialog, linear, area and count takeoff, Summary panel, Bid window pull from
   takeoff, item entry, condition line, bid total. A 2'-7 1/2" printed dimension measured 2.53 ft
   by hand click, so scale math is right. Not tested on screen: zones, typical groups, QuickBid
@@ -103,8 +103,19 @@ CSV exports, `.qbp` import, undo and redo in the Bid window (Ctrl+Z, Ctrl+Y).
 - Mouse wheel pans the plan; Ctrl+wheel zooms (one notch jumps 75% to 250%). On-Screen Takeoff
   zooms on the plain wheel. Ask John before changing it.
 - A plan opens at the zoom that fits the first window size and does not refit when the window grows.
-- `.qbp` import: the meaning of QuickBid's code tables (unit, quantity method, markup method,
-  lengths) in `crates/bid/src/qbp.rs` is guessed and marked `shortcut`. Confirm on a real job.
+- `.qbp` import, checked against one real OST + QuickBid job pair (15 conditions, Dec 17):
+  - Quantities now match. REA's own OST recompute equals QuickBid's stored quantity on 14 of 15
+    conditions to the hundredth. One lay-in ceiling differs: REA 1,008.00 SF and 126 tiles,
+    QuickBid 1,021.85 SF and 127.73 tiles. Unexplained; check the OST area math on that condition.
+  - Fixed in the import: blank-named item sizes collided and stopped the import; area rows with
+    Count 0 zeroed every quantity; quantities were not converted from tenths of a millimetre;
+    installer rows are `PayClassUID` + `Crew` (wage = that pay class's row for the item's
+    `WageTypeUID`); an on-center of 0 is a plain per-unit line; UOM -1 means no unit.
+  - Pricing does NOT match yet: REA material came out about 22 times QuickBid's. Biggest causes
+    seen: `MatPriceBy` 2 items (screws, fasteners) priced per piece instead of per box (size
+    `UnitsPerCtr`); lay-in ceiling grid and tile lines price 0 (area condition with no height);
+    about 20 items still have no crew row and lose labor. Detail `Quantity` and `CdnQty` are
+    unread. All code tables in `crates/bid/src/qbp.rs` are still guesses marked `shortcut`.
 - Typical groups: the drawn original counts once plus each marker. OST may count group content
   only through markers. Check on a real job before trusting totals.
 - CCITT uncompressed fax mode still returns an error.
@@ -122,8 +133,10 @@ CSV exports, `.qbp` import, undo and redo in the Bid window (Ctrl+Z, Ctrl+Y).
 
 ## 8. Next, in priority order
 1. John runs `run.bat`, opens a real OST job and a real `.qbp`, and lists what looks wrong. Fix those first.
-2. Confirm the `.qbp` code tables against Quick Bid's own report for the same job; re-run the OST
-   parity tests on `E:\opentakeoff-study\corpus`.
+2. `.qbp` pricing: decode `MatPriceBy` (per piece, per container), area-condition ceiling lines,
+   the remaining crew rows and detail `Quantity`/`CdnQty`, then re-check against QuickBid's stored
+   condition totals (`rea_quickbid::summarize`) on a real job. Re-run the OST parity tests on
+   `E:\opentakeoff-study\corpus`.
 3. Performance: background page rendering (worker with its own Pdfium handle), bigger jobs.
 4. Multi-user database (shared jobs over a network folder or server).
 
