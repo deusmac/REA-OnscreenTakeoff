@@ -222,6 +222,15 @@ pub struct Estimate {
     pub sections: Vec<SectionMarkup>,
     #[serde(default)]
     pub additional: Vec<AdditionalMarkup>,
+    /// Alternates priced apart from the base bid (QB-06-040 to QB-06-043).
+    #[serde(default)]
+    pub alternates: Vec<crate::alternates::Alternate>,
+    /// Change orders priced against the contract (QB-06-040 to QB-06-043).
+    #[serde(default)]
+    pub change_orders: Vec<crate::change_orders::ChangeOrder>,
+    /// Exclusions listed on the proposal (QB-13-001 to QB-13-009).
+    #[serde(default)]
+    pub exclusions: Vec<String>,
 }
 
 /// One priced line.

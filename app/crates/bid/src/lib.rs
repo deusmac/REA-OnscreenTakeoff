@@ -6,14 +6,23 @@
 //! public documentation; every rule cites its ledger ID and so do its tests. Pure math,
 //! no UI. Excel output goes through `rea-export` (`report` module).
 
+pub mod alternates;
+pub mod change_orders;
 pub mod estimate;
 pub mod labor;
 pub mod markup;
 pub mod qbp;
 pub mod qty;
 pub mod report;
+pub mod sov;
 pub mod takeoff;
 
+pub use alternates::{
+    price_with_alternates, Alternate, AlternateKind, AlternatePrice, AlternatesResult,
+};
+pub use change_orders::{
+    price_change_orders, ChangeOrder, ChangeOrderLog, ChangeOrderPrice, CoStatus, QtyDelta,
+};
 pub use estimate::{
     Assembly, Charge, Condition, ConditionResult, Estimate, InsertMode, Item, LaborSpec, Line,
     LineResult, MaterialPrice, Options, Priced, Sub,
@@ -21,6 +30,7 @@ pub use estimate::{
 pub use markup::{Category, MarkupMethod, PerCategory, SectionMarkup};
 pub use qbp::{from_qbp, from_qbp_with, ImportReport, QbpError, QbpMapping, Skipped};
 pub use qty::{QtyMethod, QtySource, Uom};
+pub use sov::{schedule_of_values, split_whole_dollars, SovGroup, SovLine};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum BidError {
@@ -60,6 +70,22 @@ pub enum BidError {
         item: String,
         source: Box<BidError>,
     },
+    #[error("there is no Condition number {0}")]
+    UnknownCondition(i64),
+    #[error("Condition {0} is in more than one alternate")]
+    ConditionInTwoAlternates(i64),
+    #[error("Condition number {0} is already used")]
+    DuplicateCondition(i64),
+    #[error("every {0} needs a name")]
+    BlankName(&'static str),
+    #[error("change order {0} is numbered twice")]
+    DuplicateChangeOrder(u32),
+    #[error("Condition {0} would have a negative quantity")]
+    NegativeQuantity(i64),
+    #[error("a schedule of values line cannot be negative")]
+    NegativeScheduleLine,
+    #[error("there is nothing to spread on a schedule of values")]
+    EmptySchedule,
     #[error("estimate file: {0}")]
     Json(String),
     #[error("export: {0}")]
