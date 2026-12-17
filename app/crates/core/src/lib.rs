@@ -9,6 +9,7 @@ pub mod model;
 pub mod ost_totals;
 pub mod scale;
 pub mod summary;
+pub mod typicals;
 pub mod units;
 
 /// Crate version, shown in the app status bar.
