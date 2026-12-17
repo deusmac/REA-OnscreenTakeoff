@@ -203,7 +203,7 @@ pub struct OstSource {
 
 /// One page shown under or over another for comparison. OST-11-049 to OST-11-063: one
 /// single-page overlay per page, aligned to the base page by a two-point resize and align.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Overlay {
     /// The page drawn as the overlay.
     pub page_id: Id,
@@ -253,9 +253,7 @@ pub struct Doc {
     pub typicals: TypicalSetup,
     /// The Bid window's estimate, saved in the `.reaproj`. Outside undo history.
     pub estimate: Option<rea_bid::Estimate>,
-    /// Overlay per base page id (OST-11-049). In undo history.
-    // shortcut: not written to the .reaproj yet; add to project.rs save and load (with a
-    // store migration if it goes in rea-store) when overlays need to survive a reopen.
+    /// Overlay per base page id (OST-11-049). In undo history; saved as a project extra.
     pub overlays: HashMap<Id, Overlay>,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,

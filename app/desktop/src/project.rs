@@ -11,7 +11,7 @@ use rea_core::model::{Measure, Page, Project};
 use rea_pdf::PlanFile;
 use rea_store::Store;
 
-use crate::doc::{result_from_code, Doc, OstSource};
+use crate::doc::{result_from_code, Doc, OstSource, Overlay};
 
 pub const EXT: &str = "reaproj";
 
@@ -74,6 +74,10 @@ const BID_EXTRA: &str = "bid_estimate";
 /// existed has none and loads with the default setup.
 const TYPICALS_EXTRA: &str = "typical_setup";
 
+/// Name of the `.reaproj` extra holding page overlays (OST-11-049 to OST-11-063), keyed by
+/// base page id. A project saved before it existed has none and loads with no overlays.
+const OVERLAYS_EXTRA: &str = "page_overlays";
+
 pub fn open_reaproj(path: &Path) -> Result<Doc, String> {
     let s = Store::open(path).map_err(|e| e.to_string())?;
     let err = |e: rea_store::StoreError| e.to_string();
@@ -87,6 +91,10 @@ pub fn open_reaproj(path: &Path) -> Result<Doc, String> {
     doc.estimate = s.load_extra::<rea_bid::Estimate>(BID_EXTRA).map_err(err)?;
     doc.typicals = s
         .load_extra::<rea_core::model::TypicalSetup>(TYPICALS_EXTRA)
+        .map_err(err)?
+        .unwrap_or_default();
+    doc.overlays = s
+        .load_extra::<HashMap<rea_core::model::Id, Overlay>>(OVERLAYS_EXTRA)
         .map_err(err)?
         .unwrap_or_default();
     Ok(doc)
@@ -214,6 +222,9 @@ pub fn save(doc: &mut Doc, path: &Path, unpacked: Option<&Path>) -> Result<(), S
         }
         if doc.typicals != rea_core::model::TypicalSetup::default() {
             s.save_extra(TYPICALS_EXTRA, &doc.typicals)?;
+        }
+        if !doc.overlays.is_empty() {
+            s.save_extra(OVERLAYS_EXTRA, &doc.overlays)?;
         }
         Ok(())
     };
@@ -359,6 +370,33 @@ mod tests {
         let r = open_reaproj(&path).unwrap();
         assert_eq!(r.typicals, d.typicals);
         assert_eq!(r.summary()[0].qty, d.summary()[0].qty);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// OST-11-049, OST-11-059: overlays and their alignment survive a reopen; a project
+    /// saved without overlays (as every project before them) stores none and loads none.
+    #[test]
+    fn overlays_are_optional_and_round_trip() {
+        let path = std::env::temp_dir().join("opentakeoff_overlays_round_trip.reaproj");
+        let _ = std::fs::remove_file(&path);
+        let mut d = filled();
+        save(&mut d, &path, None).unwrap();
+        let s = Store::open(&path).unwrap();
+        let none: Option<HashMap<rea_core::model::Id, Overlay>> =
+            s.load_extra(OVERLAYS_EXTRA).unwrap();
+        assert!(none.is_none());
+        drop(s);
+        assert!(open_reaproj(&path).unwrap().overlays.is_empty());
+
+        assert!(d.pages.len() >= 2);
+        d.set_overlay(0, 1).unwrap();
+        d.set_overlay_visible(0, false);
+        let base = d.pages[0].id;
+        d.overlays.get_mut(&base).unwrap().align.tx = 12.5;
+        save(&mut d, &path, None).unwrap();
+        let r = open_reaproj(&path).unwrap();
+        assert_eq!(r.overlays, d.overlays);
+        assert!(!r.overlay(0).unwrap().visible);
         let _ = std::fs::remove_file(&path);
     }
 }

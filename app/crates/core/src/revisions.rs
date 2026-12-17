@@ -42,7 +42,7 @@ fn finite(p: Point) -> bool {
 ///
 /// `x' = s*cos(r)*x - s*sin(r)*y + tx`, `y' = s*sin(r)*x + s*cos(r)*y + ty`.
 /// OST-11-059 (two-point resize with rotation, uniform case).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Similarity {
     pub scale: f64,
     /// Radians, counterclockwise in page coordinates.
