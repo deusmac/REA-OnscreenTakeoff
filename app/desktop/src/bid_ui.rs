@@ -1,6 +1,7 @@
-//! Bid window: opens an estimate file, pulls Condition quantities from the open takeoff
-//! (QB-06-019 to QB-06-039), shows the priced result and exports it to Excel. Pricing
-//! lives in `rea-bid`; this file only maps desktop rows to `TakeoffQty` and draws.
+//! Bid window: shows the open project's estimate, imports and exports it as JSON, pulls
+//! Condition quantities from the open takeoff (QB-06-019 to QB-06-039), shows the priced
+//! result and exports it to Excel. Pricing lives in `rea-bid`; this file only maps desktop
+//! rows to `TakeoffQty` and draws.
 
 use std::path::{Path, PathBuf};
 
@@ -100,24 +101,46 @@ pub fn export_name(est: &str) -> String {
     }
 }
 
-/// Window state. Lives on the App, so an estimate stays open across projects.
-// shortcut: the estimate is its own JSON file with no unsaved-changes prompt on close or
-// project switch; store it in the .reaproj (with a SCHEMA_VERSION bump) once bids are
-// edited in the app rather than only priced.
+/// Window state. The estimate belongs to the open project (`Doc::estimate`, saved in the
+/// `.reaproj`); the App copies it in on project open with `adopt` and copies changes back
+/// when `take_changed` says so. JSON files are import and export only.
 #[derive(Default)]
 pub struct BidUi {
     pub open: bool,
     estimate: Option<Estimate>,
+    /// JSON file last imported from or exported to.
     path: Option<PathBuf>,
     priced: Option<Result<Priced, String>>,
     skip_zero: bool,
+    /// Changed since the last JSON import or export.
     modified: bool,
+    /// Changed since the App last copied the estimate into the project.
+    changed: bool,
 }
 
 impl BidUi {
     fn set(&mut self, est: Estimate) {
         self.estimate = Some(est);
+        self.changed = true;
         self.reprice();
+    }
+
+    /// Shows the estimate of a project just opened (or none), replacing what was open.
+    pub fn adopt(&mut self, est: Option<Estimate>) {
+        self.estimate = est;
+        self.path = None;
+        self.modified = false;
+        self.changed = false;
+        self.reprice();
+    }
+
+    pub fn estimate(&self) -> Option<&Estimate> {
+        self.estimate.as_ref()
+    }
+
+    /// True once after the estimate changed, so the App can store it in the project.
+    pub fn take_changed(&mut self) -> bool {
+        std::mem::take(&mut self.changed)
     }
 
     fn reprice(&mut self) {
@@ -135,12 +158,12 @@ impl BidUi {
         self.set(est);
         self.path = Some(path.into());
         self.modified = false;
-        Ok(format!("Opened estimate {}", path.display()))
+        Ok(format!("Imported estimate {}", path.display()))
     }
 
     fn open_dialog(&mut self) -> Option<Result<String, String>> {
         let p = rfd::FileDialog::new()
-            .set_title("Open estimate")
+            .set_title("Import estimate")
             .add_filter("Estimate", &[EXT])
             .pick_file()?;
         Some(self.load(&p))
@@ -151,7 +174,7 @@ impl BidUi {
         let path = match (&self.path, save_as) {
             (Some(p), false) => p.clone(),
             _ => rfd::FileDialog::new()
-                .set_title("Save estimate")
+                .set_title("Export estimate")
                 .add_filter("Estimate", &[EXT])
                 .set_file_name(format!("{}.{EXT}", est.name.trim()))
                 .save_file()?
@@ -165,9 +188,9 @@ impl BidUi {
             Ok(()) => {
                 self.path = Some(path.clone());
                 self.modified = false;
-                Ok(format!("Saved estimate {}", path.display()))
+                Ok(format!("Exported estimate {}", path.display()))
             }
-            Err(e) => Err(format!("Could not save {}: {e}", path.display())),
+            Err(e) => Err(format!("Could not export {}: {e}", path.display())),
         })
     }
 
@@ -183,6 +206,7 @@ impl BidUi {
         });
         let report = sync(est, &qtys, None, self.skip_zero);
         self.modified = true;
+        self.changed = true;
         self.reprice();
         Ok(sync_text(&report))
     }
@@ -239,15 +263,18 @@ impl BidUi {
                 self.path = None;
                 self.modified = true;
             }
-            if ui.button("Open...").clicked() {
+            if ui.button("Import JSON...").clicked() {
                 msg = self.open_dialog();
             }
             let has = self.estimate.is_some();
-            if ui.add_enabled(has, egui::Button::new("Save")).clicked() {
+            if ui
+                .add_enabled(has, egui::Button::new("Export JSON"))
+                .clicked()
+            {
                 msg = self.save(false);
             }
             if ui
-                .add_enabled(has, egui::Button::new("Save As..."))
+                .add_enabled(has, egui::Button::new("Export JSON As..."))
                 .clicked()
             {
                 msg = self.save(true);
@@ -277,7 +304,7 @@ impl BidUi {
         });
         ui.separator();
         let Some(est) = &self.estimate else {
-            ui.label("Open an estimate file, start a new one, or pull quantities from takeoff.");
+            ui.label("Import an estimate file, start a new one, or pull quantities from takeoff.");
             return msg;
         };
         ui.label(format!(
@@ -355,7 +382,7 @@ fn priced_view(ui: &mut egui::Ui, p: &Priced) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use rea_bid::labor::{CrewMember, PayrollClass};
     use rea_bid::{Condition, Item, LaborSpec, Line, MaterialPrice, QtyMethod};
@@ -407,7 +434,7 @@ mod tests {
     }
 
     /// A one-item estimate: track at 1.00 per LF, 100 LF per hour, one 30.00 framer.
-    fn tiny() -> Estimate {
+    pub(crate) fn tiny() -> Estimate {
         Estimate {
             name: "Tiny".into(),
             payroll: vec![PayrollClass {
@@ -449,6 +476,21 @@ mod tests {
             }],
             ..Default::default()
         }
+    }
+
+    /// Adopting a project's estimate is not a change; editing it is, once.
+    #[test]
+    fn changes_are_reported_once() {
+        let mut b = BidUi::default();
+        b.adopt(Some(tiny()));
+        assert!(!b.take_changed());
+        assert_eq!(b.estimate(), Some(&tiny()));
+        b.set(Estimate::default());
+        assert!(b.take_changed());
+        assert!(!b.take_changed());
+        b.adopt(None);
+        assert!(b.estimate().is_none());
+        assert!(!b.take_changed());
     }
 
     /// QB-06-019, QB-06-034 to QB-06-039: pull from Summary rows, then price.
