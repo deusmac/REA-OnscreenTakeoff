@@ -70,6 +70,10 @@ const OST_EXTRA: &str = "ost_source";
 /// shape as `Estimate::to_json`.
 const BID_EXTRA: &str = "bid_estimate";
 
+/// Name of the `.reaproj` extra holding page repeats and zones. A project saved before it
+/// existed has none and loads with the default setup.
+const TYPICALS_EXTRA: &str = "typical_setup";
+
 pub fn open_reaproj(path: &Path) -> Result<Doc, String> {
     let s = Store::open(path).map_err(|e| e.to_string())?;
     let err = |e: rea_store::StoreError| e.to_string();
@@ -81,6 +85,10 @@ pub fn open_reaproj(path: &Path) -> Result<Doc, String> {
         doc.ost = ost;
     }
     doc.estimate = s.load_extra::<rea_bid::Estimate>(BID_EXTRA).map_err(err)?;
+    doc.typicals = s
+        .load_extra::<rea_core::model::TypicalSetup>(TYPICALS_EXTRA)
+        .map_err(err)?
+        .unwrap_or_default();
     Ok(doc)
 }
 
@@ -204,6 +212,9 @@ pub fn save(doc: &mut Doc, path: &Path, unpacked: Option<&Path>) -> Result<(), S
         if let Some(est) = &doc.estimate {
             s.save_extra(BID_EXTRA, est)?;
         }
+        if doc.typicals != rea_core::model::TypicalSetup::default() {
+            s.save_extra(TYPICALS_EXTRA, &doc.typicals)?;
+        }
         Ok(())
     };
     if let Err(e) = write() {
@@ -218,7 +229,7 @@ pub fn save(doc: &mut Doc, path: &Path, unpacked: Option<&Path>) -> Result<(), S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::doc::tests::filled;
+    use crate::doc::tests::{filled, pt};
 
     #[test]
     fn save_and_reopen_round_trip() {
@@ -322,6 +333,33 @@ mod tests {
         let r = open_reaproj(&path).unwrap();
         assert!(r.pages.iter().all(|p| Path::new(&p.file_path) == moved));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A project saved without page repeats or zones (as every project before them) stores
+    /// no setup and reloads with the default and the same totals; a setup round-trips.
+    #[test]
+    fn typical_setup_is_optional_and_round_trips() {
+        let path = std::env::temp_dir().join("opentakeoff_typicals_round_trip.reaproj");
+        let _ = std::fs::remove_file(&path);
+        let mut d = filled();
+        save(&mut d, &path, None).unwrap();
+        let s = Store::open(&path).unwrap();
+        let none: Option<rea_core::model::TypicalSetup> = s.load_extra(TYPICALS_EXTRA).unwrap();
+        assert!(none.is_none());
+        drop(s);
+        let r = open_reaproj(&path).unwrap();
+        assert_eq!(r.typicals, rea_core::model::TypicalSetup::default());
+        for (a, b) in d.summary().iter().zip(&r.summary()) {
+            assert_eq!(a.qty, b.qty);
+        }
+
+        d.set_page_repeat(2, 4);
+        d.add_zone(2, "Core", vec![pt(0.0, 0.0), pt(10.0, 0.0), pt(10.0, 10.0)]);
+        save(&mut d, &path, None).unwrap();
+        let r = open_reaproj(&path).unwrap();
+        assert_eq!(r.typicals, d.typicals);
+        assert_eq!(r.summary()[0].qty, d.summary()[0].qty);
+        let _ = std::fs::remove_file(&path);
     }
 }
 

@@ -210,9 +210,3 @@ pub struct TypicalSetup {
     pub page_repeats: std::collections::BTreeMap<Id, u32>,
     pub zones: Vec<PageZone>,
 }
-
-impl TypicalSetup {
-    pub fn is_empty(&self) -> bool {
-        self.page_repeats.values().all(|&n| n <= 1) && self.zones.is_empty()
-    }
-}

@@ -8,6 +8,7 @@ mod excel;
 mod geom;
 mod project;
 mod quantities;
+mod summary_ui;
 mod tools;
 mod viewer;
 
@@ -20,9 +21,10 @@ use rea_core::model::{Id, Point, Scale, ScaleStyle};
 use rea_core::scale::{self as cs, ARCHITECTURAL_PRESETS, CIVIL_FEET_PER_INCH, METRIC_RATIOS};
 use rea_core::units::{format_feet_inches, parse_packed_imperial};
 
-use conditions_ui::{qty_text, ConditionsUi};
+use conditions_ui::ConditionsUi;
 use doc::Doc;
 use quantities::SummaryRow;
+use summary_ui::SummaryUi;
 use tools::{Keys, Tool, Tools};
 use viewer::Viewer;
 
@@ -82,6 +84,7 @@ struct Open {
     conds: ConditionsUi,
     summary: Vec<SummaryRow>,
     summary_rev: Option<u64>,
+    summary_ui: SummaryUi,
     tab: Tab,
     scale_all: bool,
     calibration: Option<Calibration>,
@@ -160,6 +163,7 @@ impl App {
                     conds: ConditionsUi::default(),
                     summary: Vec::new(),
                     summary_rev: None,
+                    summary_ui: SummaryUi::default(),
                     tab: Tab::Conditions,
                     scale_all: false,
                     calibration: None,
@@ -673,40 +677,8 @@ impl eframe::App for App {
                                 .clicked();
                         });
                     });
-                    ui.separator();
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        egui::Grid::new("summary_grid")
-                            .striped(true)
-                            .num_columns(5)
-                            .show(ui, |ui| {
-                                ui.strong("No.");
-                                ui.strong("Condition");
-                                ui.strong("Qty 1");
-                                ui.strong("Qty 2");
-                                ui.strong("Qty 3");
-                                ui.end_row();
-                                for r in &o.summary {
-                                    ui.horizontal(|ui| {
-                                        let (rect, _) = ui.allocate_exact_size(
-                                            Vec2::splat(10.0),
-                                            egui::Sense::hover(),
-                                        );
-                                        let [cr, cg, cb] = r.color;
-                                        ui.painter().rect_filled(
-                                            rect,
-                                            2.0,
-                                            Color32::from_rgb(cr, cg, cb),
-                                        );
-                                        ui.label(r.number.to_string());
-                                    });
-                                    ui.label(&r.name);
-                                    for q in r.qty {
-                                        ui.label(qty_text(q));
-                                    }
-                                    ui.end_row();
-                                }
-                            });
-                    });
+                    let page = o.viewer.page;
+                    o.summary_ui.show(ui, &mut o.doc, &o.summary, page);
                 });
         }
 

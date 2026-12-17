@@ -11,7 +11,9 @@ use rea_core::ost_totals::{
     OstCondition, OstJob, OstTakeoff, TypAreaCount, ZoneOutline, AREA, COUNT, LINEAR,
 };
 
-use crate::quantities::{self, SummaryRow};
+use crate::quantities::{self, SummaryRow, ZoneSummaryRow};
+use rea_core::model::{PageZone, TypicalSetup};
+use rea_core::rollup::{self, RealZone};
 
 const UNDO_LIMIT: usize = 200;
 
@@ -203,6 +205,7 @@ struct Snapshot {
     pages: Vec<Page>,
     conditions: Vec<Condition>,
     takeoffs: Vec<Takeoff>,
+    typicals: TypicalSetup,
 }
 
 pub struct Doc {
@@ -212,6 +215,8 @@ pub struct Doc {
     pub takeoffs: Vec<Takeoff>,
     pub bid_areas: Vec<BidArea>,
     pub ost: OstSource,
+    /// Page repeats and named zones (saved as a project extra, part of undo).
+    pub typicals: TypicalSetup,
     /// The Bid window's estimate, saved in the `.reaproj`. Outside undo history.
     pub estimate: Option<rea_bid::Estimate>,
     undo: Vec<Snapshot>,
@@ -230,6 +235,7 @@ impl Doc {
             takeoffs: Vec::new(),
             bid_areas: Vec::new(),
             ost: OstSource::default(),
+            typicals: TypicalSetup::default(),
             estimate: None,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -255,6 +261,7 @@ impl Doc {
             pages: self.pages.clone(),
             conditions: self.conditions.clone(),
             takeoffs: self.takeoffs.clone(),
+            typicals: self.typicals.clone(),
         }
     }
 
@@ -262,6 +269,7 @@ impl Doc {
         self.pages = s.pages;
         self.conditions = s.conditions;
         self.takeoffs = s.takeoffs;
+        self.typicals = s.typicals;
         self.rev += 1;
     }
 
@@ -609,8 +617,61 @@ impl Doc {
         }
     }
 
+    /// Summary rows with page repeats and typical area counts (`rea_core::rollup`). A setup
+    /// the roll-up rejects falls back to plain totals; `zone_summary` reports the error.
     pub fn summary(&self) -> Vec<SummaryRow> {
-        quantities::summary(&self.conditions, &self.job())
+        let job = self.job();
+        match rollup::condition_totals(&job, &self.typicals.page_repeats) {
+            Ok(t) => quantities::summary_from(&self.conditions, &job, &t),
+            Err(_) => quantities::summary(&self.conditions, &job),
+        }
+    }
+
+    /// Summary rows grouped by zone, Unassigned last (OST-07-020). Zones on unscaled pages
+    /// are left out, their takeoff is not measured either.
+    pub fn zone_summary(&self) -> Result<Vec<ZoneSummaryRow>, String> {
+        let job = self.job();
+        let scales: HashMap<Id, f64> = self
+            .pages
+            .iter()
+            .filter_map(|p| Some((p.id, p.scale.as_ref()?.real_per_page_unit)))
+            .collect();
+        let zones: Vec<RealZone> = self
+            .typicals
+            .zones
+            .iter()
+            .filter_map(|z| Some(RealZone::from_page(z, *scales.get(&z.page_id)?)))
+            .collect();
+        let rows = rollup::zone_breakdown(&job, &self.typicals.page_repeats, &zones)
+            .map_err(|e| e.to_string())?;
+        Ok(quantities::zone_summary(&self.conditions, &job, &rows))
+    }
+
+    /// Sets how often a page repeats (OST-10-051); 0 or 1 counts it once.
+    pub fn set_page_repeat(&mut self, page: Id, repeats: u32) {
+        self.checkpoint();
+        if repeats <= 1 {
+            self.typicals.page_repeats.remove(&page);
+        } else {
+            self.typicals.page_repeats.insert(page, repeats);
+        }
+    }
+
+    /// Adds a named zone outline on a page, in PDF points (OST-07-015). Returns its id.
+    // shortcut: no zone drawing tool calls this yet (zones come only from saved files and
+    // tests); wire it to a draw-zone tool in tools.rs when zones get a UI.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn add_zone(&mut self, page: Id, name: &str, ring: Vec<Point>) -> Id {
+        self.checkpoint();
+        let id = self.typicals.zones.iter().map(|z| z.id).max().unwrap_or(0) + 1;
+        self.typicals.zones.push(PageZone {
+            id,
+            name: name.to_string(),
+            page_id: page,
+            ring,
+            negative: false,
+        });
+        id
     }
 }
 
@@ -808,5 +869,61 @@ pub mod tests {
         let mut clash = c;
         clash.number = 1;
         assert!(d.validate_condition(&clash).is_err());
+    }
+
+    /// OST-10-049, OST-10-051: a page repeated 3 times triples every total; undo restores.
+    #[test]
+    fn page_repeat_of_three_triples_summary() {
+        let mut d = filled();
+        let once = d.summary();
+        d.set_page_repeat(2, 3);
+        let three = d.summary();
+        for (a, b) in once.iter().zip(&three) {
+            for (qa, qb) in a.qty.iter().zip(&b.qty) {
+                match (qa, qb) {
+                    (Some((x, ux)), Some((y, uy))) => {
+                        assert!((3.0 * x - y).abs() < 1e-9 && ux == uy)
+                    }
+                    (None, None) => {}
+                    _ => panic!("slot changed"),
+                }
+            }
+        }
+        assert!(d.undo());
+        assert_eq!(d.summary()[0].qty, once[0].qty);
+    }
+
+    /// OST-07-016, OST-07-020: zone rows plus Unassigned sum back to each Summary total.
+    #[test]
+    fn zone_summary_sums_back() {
+        let mut d = filled();
+        d.set_page_repeat(2, 2);
+        d.add_zone(
+            2,
+            "Wing A",
+            vec![
+                pt(-1.0, -1.0),
+                pt(36.0, -1.0),
+                pt(36.0, 100.0),
+                pt(-1.0, 100.0),
+            ],
+        );
+        let total = d.summary();
+        let zones = d.zone_summary().unwrap();
+        assert!(zones.iter().any(|z| z.zone == "Wing A"));
+        assert!(zones.iter().any(|z| z.zone == "Unassigned"));
+        for t in &total {
+            for slot in 0..3 {
+                let Some((want, _)) = t.qty[slot] else {
+                    continue;
+                };
+                let got: f64 = zones
+                    .iter()
+                    .filter(|z| z.row.id == t.id)
+                    .filter_map(|z| z.row.qty[slot].map(|q| q.0))
+                    .sum();
+                assert!((got - want).abs() < 1e-6, "{} slot {slot}", t.name);
+            }
+        }
     }
 }
