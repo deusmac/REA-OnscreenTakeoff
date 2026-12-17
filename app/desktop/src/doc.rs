@@ -249,11 +249,14 @@ struct Snapshot {
     overlays: HashMap<Id, Overlay>,
     markup: rea_core::annotations::Markup,
     page_turns: HashMap<Id, u32>,
+    page_skew: HashMap<Id, f64>,
 }
 
 mod attach;
+mod deskew;
 mod masters;
 mod rotation;
+mod shape_edit;
 mod typical_groups;
 
 pub struct Doc {
@@ -275,6 +278,9 @@ pub struct Doc {
     /// Clockwise quarter turns of the page view per page id (OST-11-030); pages not listed
     /// are unturned. In undo history; saved as a project extra. Mutators in `doc/rotation.rs`.
     pub page_turns: HashMap<Id, u32>,
+    /// Deskew of image plan pages in degrees per page id (OST-11-039, OST-11-040); pages
+    /// not listed are square. In undo history; saved as a project extra. See `doc/deskew.rs`.
+    pub page_skew: HashMap<Id, f64>,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     /// Bumped on every change; totals are recomputed when it moves.
@@ -296,6 +302,7 @@ impl Doc {
             overlays: HashMap::new(),
             markup: Default::default(),
             page_turns: HashMap::new(),
+            page_skew: HashMap::new(),
             undo: Vec::new(),
             redo: Vec::new(),
             rev: 0,
@@ -324,6 +331,7 @@ impl Doc {
             overlays: self.overlays.clone(),
             markup: self.markup.clone(),
             page_turns: self.page_turns.clone(),
+            page_skew: self.page_skew.clone(),
         }
     }
 
@@ -335,6 +343,7 @@ impl Doc {
         self.overlays = s.overlays;
         self.markup = s.markup;
         self.page_turns = s.page_turns;
+        self.page_skew = s.page_skew;
         self.rev += 1;
     }
 

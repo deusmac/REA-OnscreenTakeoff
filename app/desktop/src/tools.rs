@@ -13,6 +13,7 @@ use crate::geom;
 use crate::viewer::Viewer;
 
 mod attach;
+mod shape_edit;
 mod typical;
 pub use attach::paint_attachments;
 pub use typical::paint_typical_markers;
@@ -734,15 +735,17 @@ impl Tools {
                         self.selected = self.selection.last().copied();
                     }
                 }
-                // Alt+click on the selected linear splits it there (OST-09-015).
+                // Alt+click on the selected linear splits it there (OST-09-015); on a
+                // selected area it adds a vertex (OST-09-012). Alt+Shift+click removes the
+                // vertex under the pointer (OST-09-013).
                 // shortcut: modifier click instead of a split tool or context menu; upgrade
                 // when the Edit toolbar lands.
                 let split_at = click.filter(|_| alt && self.selected.is_some());
                 if let (Some(p), Some(id)) = (split_at, self.selected) {
-                    match doc.split_takeoff(id, p, tol) {
+                    match doc.vertex_edit(id, p, tol, self.shift) {
                         Ok(new) => {
                             self.message = None;
-                            self.selection.push(new);
+                            self.selection.extend(new);
                         }
                         Err(e) => self.message = Some(e),
                     }

@@ -35,6 +35,9 @@ pub struct Viewer {
     /// each frame through `set_quarters`. Zoom, offset and the rendered images are in turned
     /// view points; takeoff stays in unrotated page points.
     quarters: u32,
+    /// Deskew of the current page in degrees (OST-11-039); set from the doc each frame
+    /// through `set_skew`. Image plans render turned back by it.
+    skew: f64,
     /// Screen points per PDF point.
     pub zoom: f32,
     /// Where the page's top-left corner sits, relative to the viewer's top-left corner.
@@ -125,6 +128,7 @@ impl Viewer {
             missing,
             page: 0,
             quarters: 0,
+            skew: 0.0,
             zoom: 1.0,
             offset: Vec2::ZERO,
             fit_pending: true,
@@ -154,6 +158,15 @@ impl Viewer {
     pub fn view_size(&self) -> Vec2 {
         let (w, h) = self.turn().view_size();
         Vec2::new(w as f32, h as f32)
+    }
+
+    /// Takes the current page's deskew from the doc; a change re-renders the page.
+    pub fn set_skew(&mut self, degrees: f64) {
+        if degrees != self.skew {
+            self.skew = degrees;
+            self.base = None;
+            self.detail = None;
+        }
     }
 
     /// Takes the current page's rotation from the doc; a change refits the page.
@@ -244,7 +257,8 @@ impl Viewer {
         {
             let started = Instant::now();
             let scale = BASE_PX / size.x.max(size.y);
-            let img = crate::plan::turn(self.files[fi].render_page(file_page, scale)?, q);
+            let img = self.files[fi].render_page_deskewed(file_page, scale, self.skew)?;
+            let img = crate::plan::turn(img, q);
             self.base = Some(Shown {
                 tex: Self::upload(ctx, "base", img),
                 page: self.page,
@@ -281,13 +295,14 @@ impl Viewer {
         let (pmin, pmax) = turn.view_rect_to_page(to_point(visible.min), to_point(visible.max));
         let on_page = Rect::from_min_max(to_pos(pmin), to_pos(pmax));
         let px = Rect::from_min_max((on_page.min * scale).floor(), (on_page.max * scale).ceil());
-        let img = self.files[fi].render_region(
+        let img = self.files[fi].render_region_deskewed(
             file_page,
             scale,
             px.min.x as i32,
             px.min.y as i32,
             px.width().max(1.0) as i32,
             px.height().max(1.0) as i32,
+            self.skew,
         )?;
         let (vmin, vmax) =
             turn.page_rect_to_view(to_point(px.min / scale), to_point(px.max / scale));

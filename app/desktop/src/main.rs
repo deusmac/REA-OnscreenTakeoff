@@ -14,6 +14,7 @@ mod geom;
 mod links;
 mod masters;
 mod masters_ui;
+mod page_deskew;
 mod page_turn;
 mod plan;
 mod print;
@@ -674,6 +675,14 @@ impl eframe::App for App {
                         {
                             o.doc.redo();
                         }
+                        ui.separator();
+                        let page = o.viewer.page;
+                        if ui.button("Join selected linears").clicked() {
+                            o.tools.join_selected(&mut o.doc, page, o.viewer.zoom);
+                        }
+                        if ui.button("Simplify selected").clicked() {
+                            o.tools.simplify_selected(&mut o.doc, page);
+                        }
                     });
                     ui.menu_button("Page", |ui| {
                         if ui.button("Rotate page left  Ctrl+Shift+L").clicked() {
@@ -681,6 +690,15 @@ impl eframe::App for App {
                         }
                         if ui.button("Rotate page right  Ctrl+Shift+R").clicked() {
                             o.doc.rotate_page(o.viewer.page, true);
+                        }
+                        ui.separator();
+                        if ui.button("Deskew").clicked() {
+                            o.tools.message =
+                                Some(page_deskew::deskew(&mut o.doc, &o.viewer, true));
+                        }
+                        if ui.button("Clear deskew").clicked() {
+                            o.tools.message =
+                                Some(page_deskew::deskew(&mut o.doc, &o.viewer, false));
                         }
                     });
                 }
@@ -1029,6 +1047,7 @@ impl eframe::App for App {
 
                 // Again here: markup and tools may have changed the page this frame.
                 o.viewer.set_quarters(o.doc.page_quarters(o.viewer.page));
+                o.viewer.set_skew(o.doc.page_skew_deg(o.viewer.page));
                 let file_page = o.doc.pages[o.viewer.page].file_page_index as usize;
                 if let Err(e) = o.viewer.refresh(&ctx, view, ppp, file_page) {
                     failed = Some(e.to_string());

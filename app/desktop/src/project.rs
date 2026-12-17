@@ -86,6 +86,10 @@ const MARKUP_EXTRA: &str = "page_markup";
 /// turns, keyed by page id (OST-11-030). A project saved before it existed loads unturned.
 const TURNS_EXTRA: &str = "page_rotation";
 
+/// Name of the `.reaproj` extra holding each image plan page's deskew in degrees, keyed by
+/// page id (OST-11-040). A project saved before it existed loads square.
+const SKEW_EXTRA: &str = "page_deskew";
+
 pub fn open_reaproj(path: &Path) -> Result<Doc, String> {
     let s = Store::open(path).map_err(|e| e.to_string())?;
     let err = |e: rea_store::StoreError| e.to_string();
@@ -111,6 +115,10 @@ pub fn open_reaproj(path: &Path) -> Result<Doc, String> {
         .unwrap_or_default();
     doc.page_turns = s
         .load_extra::<HashMap<rea_core::model::Id, u32>>(TURNS_EXTRA)
+        .map_err(err)?
+        .unwrap_or_default();
+    doc.page_skew = s
+        .load_extra::<HashMap<rea_core::model::Id, f64>>(SKEW_EXTRA)
         .map_err(err)?
         .unwrap_or_default();
     Ok(doc)
@@ -247,6 +255,9 @@ pub fn save(doc: &mut Doc, path: &Path, unpacked: Option<&Path>) -> Result<(), S
         }
         if doc.page_turns.values().any(|q| q % 4 != 0) {
             s.save_extra(TURNS_EXTRA, &doc.page_turns)?;
+        }
+        if !doc.page_skew.is_empty() {
+            s.save_extra(SKEW_EXTRA, &doc.page_skew)?;
         }
         Ok(())
     };
@@ -417,6 +428,25 @@ mod tests {
         let r = open_reaproj(&path).unwrap();
         assert_eq!(r.page_quarters(0), 2);
         assert_eq!(r.page_quarters(1), 0);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// OST-11-040: a page's deskew survives a reopen; a square project stores none.
+    #[test]
+    fn page_deskew_round_trips() {
+        let path = std::env::temp_dir().join("opentakeoff_page_deskew.reaproj");
+        let _ = std::fs::remove_file(&path);
+        let mut d = filled();
+        save(&mut d, &path, None).unwrap();
+        let s = Store::open(&path).unwrap();
+        let none: Option<HashMap<rea_core::model::Id, f64>> = s.load_extra(SKEW_EXTRA).unwrap();
+        assert!(none.is_none());
+        drop(s);
+        assert!(!d.set_page_skew(1, 1.5).unwrap(), "no takeoff on page 1");
+        save(&mut d, &path, None).unwrap();
+        let r = open_reaproj(&path).unwrap();
+        assert_eq!(r.page_skew_deg(1), 1.5);
+        assert_eq!(r.page_skew_deg(0), 0.0);
         let _ = std::fs::remove_file(&path);
     }
 

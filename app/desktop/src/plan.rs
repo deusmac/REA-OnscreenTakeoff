@@ -119,3 +119,53 @@ pub fn turn(img: Image, quarters: u32) -> Image {
     };
     from_raster(rea_image::rotate_quarter(&raster, quarters))
 }
+
+impl PlanSource {
+    /// Like `render_region`, with an image plan turned back by `skew_deg` (OST-11-039). A
+    /// PDF page renders square whatever the angle.
+    // shortcut: deskew applies to raster plans only; a scanned PDF page stays as is.
+    // Upgrade by resampling the PDF render when scanned PDFs need it.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_region_deskewed(
+        &self,
+        index: usize,
+        scale: f32,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        skew_deg: f64,
+    ) -> Result<Image, Error> {
+        match self {
+            Self::Image(f) if skew_deg != 0.0 => Ok(from_raster(
+                f.render_region_deskewed(index, scale, x, y, width, height, skew_deg)?,
+            )),
+            _ => self.render_region(index, scale, x, y, width, height),
+        }
+    }
+
+    /// Like `render_page`, deskewed as in `render_region_deskewed`.
+    pub fn render_page_deskewed(
+        &self,
+        index: usize,
+        scale: f32,
+        skew_deg: f64,
+    ) -> Result<Image, Error> {
+        let (w, h) = self
+            .page_size(index)
+            .ok_or(rea_image::Error::NoPage(index))?;
+        let (pw, ph) = ((w * scale).round() as i32, (h * scale).round() as i32);
+        self.render_region_deskewed(index, scale, 0, 0, pw.max(1), ph.max(1), skew_deg)
+    }
+
+    /// Estimated skew of an image plan page in degrees (OST-11-039); an error for a PDF
+    /// page or a page with no straight linework.
+    pub fn estimate_skew(&self, index: usize) -> Result<f64, String> {
+        let Self::Image(f) = self else {
+            return Err("Deskew works on scanned image plans (TIFF, PNG, JPEG) only.".into());
+        };
+        f.estimate_page_skew(index)
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("Cannot deskew: {e}."))
+    }
+}

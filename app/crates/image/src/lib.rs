@@ -12,6 +12,7 @@ use std::io::{BufReader, Read, Seek};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+pub mod deskew;
 mod tiff_px;
 
 /// Dots per inch assumed when the file carries no resolution.
