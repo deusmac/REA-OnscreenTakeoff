@@ -2,6 +2,7 @@
 //!
 //! Formulas cite ledger IDs from `docs/study/` (for example OST-01-038).
 
+pub mod annotations;
 pub mod area;
 pub mod backout;
 pub mod count;

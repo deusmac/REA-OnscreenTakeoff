@@ -241,6 +241,7 @@ struct Snapshot {
     takeoffs: Vec<Takeoff>,
     typicals: TypicalSetup,
     overlays: HashMap<Id, Overlay>,
+    markup: rea_core::annotations::Markup,
 }
 
 pub struct Doc {
@@ -256,6 +257,9 @@ pub struct Doc {
     pub estimate: Option<rea_bid::Estimate>,
     /// Overlay per base page id (OST-11-049). In undo history; saved as a project extra.
     pub overlays: HashMap<Id, Overlay>,
+    /// Annotations, legend and named views (OST-08-001 to OST-08-060). In undo history;
+    /// saved as a project extra. Mutators live in `annotations.rs`.
+    pub markup: rea_core::annotations::Markup,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     /// Bumped on every change; totals are recomputed when it moves.
@@ -275,6 +279,7 @@ impl Doc {
             typicals: TypicalSetup::default(),
             estimate: None,
             overlays: HashMap::new(),
+            markup: Default::default(),
             undo: Vec::new(),
             redo: Vec::new(),
             rev: 0,
@@ -301,6 +306,7 @@ impl Doc {
             takeoffs: self.takeoffs.clone(),
             typicals: self.typicals.clone(),
             overlays: self.overlays.clone(),
+            markup: self.markup.clone(),
         }
     }
 
@@ -310,6 +316,7 @@ impl Doc {
         self.takeoffs = s.takeoffs;
         self.typicals = s.typicals;
         self.overlays = s.overlays;
+        self.markup = s.markup;
         self.rev += 1;
     }
 

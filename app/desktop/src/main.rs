@@ -1,6 +1,7 @@
 // Hide the console window in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod annotations;
 mod bid_edit;
 mod bid_tabs;
 mod bid_ui;
@@ -92,6 +93,7 @@ struct Open {
     scale_all: bool,
     calibration: Option<Calibration>,
     revs: revisions_ui::RevisionsUi,
+    markup: annotations::MarkupUi,
 }
 
 #[derive(Default)]
@@ -172,6 +174,7 @@ impl App {
                     scale_all: false,
                     calibration: None,
                     revs: Default::default(),
+                    markup: Default::default(),
                 });
             }
             Ok(_) => self.error = Some(format!("{} has no pages", path.display())),
@@ -347,6 +350,9 @@ impl Open {
                 .clicked()
             {
                 self.tools.set(Tool::Select);
+            }
+            if ui.selectable_label(self.markup.open, "Markup").clicked() {
+                self.markup.open = !self.markup.open;
             }
             ui.separator();
             ui.label("Page scale");
@@ -838,7 +844,9 @@ impl eframe::App for App {
                     }
                 }
 
-                o.tools.handle(&mut o.doc, &o.viewer, view, &resp, keys);
+                if !o.markup.handle(&mut o.doc, &o.viewer, view, &resp) {
+                    o.tools.handle(&mut o.doc, &o.viewer, view, &resp, keys);
+                }
                 let hover = resp.hover_pos();
                 o.tools.running_text = o.tools.running(
                     &o.doc,
@@ -882,6 +890,7 @@ impl eframe::App for App {
                     .paint_takeoffs(&painter, view, &o.doc, o.tools.selected);
                 o.tools.paint_selection(&painter, &o.viewer, view, &o.doc);
                 o.tools.paint(&painter, &o.viewer, view, &o.doc, hover);
+                o.markup.paint(&painter, &o.viewer, view, &o.doc, hover);
             });
         if let Some(e) = failed {
             self.error = Some(e);
@@ -897,6 +906,7 @@ impl eframe::App for App {
             let page = o.viewer.page;
             o.tools.rotate_dialog(&ctx, &mut o.doc, page);
             o.revs.window(&ctx, &o.doc, page);
+            o.markup.window(&ctx, &mut o.doc, &mut o.viewer);
         }
         self.unsaved_prompt(&ctx);
     }

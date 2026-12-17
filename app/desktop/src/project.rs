@@ -78,6 +78,10 @@ const TYPICALS_EXTRA: &str = "typical_setup";
 /// base page id. A project saved before it existed has none and loads with no overlays.
 const OVERLAYS_EXTRA: &str = "page_overlays";
 
+/// Name of the `.reaproj` extra holding annotations, legend and named views (OST-08-001 to
+/// OST-08-060). A project saved before it existed has none and loads with no markup.
+const MARKUP_EXTRA: &str = "page_markup";
+
 pub fn open_reaproj(path: &Path) -> Result<Doc, String> {
     let s = Store::open(path).map_err(|e| e.to_string())?;
     let err = |e: rea_store::StoreError| e.to_string();
@@ -95,6 +99,10 @@ pub fn open_reaproj(path: &Path) -> Result<Doc, String> {
         .unwrap_or_default();
     doc.overlays = s
         .load_extra::<HashMap<rea_core::model::Id, Overlay>>(OVERLAYS_EXTRA)
+        .map_err(err)?
+        .unwrap_or_default();
+    doc.markup = s
+        .load_extra::<rea_core::annotations::Markup>(MARKUP_EXTRA)
         .map_err(err)?
         .unwrap_or_default();
     Ok(doc)
@@ -225,6 +233,9 @@ pub fn save(doc: &mut Doc, path: &Path, unpacked: Option<&Path>) -> Result<(), S
         }
         if !doc.overlays.is_empty() {
             s.save_extra(OVERLAYS_EXTRA, &doc.overlays)?;
+        }
+        if doc.markup != rea_core::annotations::Markup::default() {
+            s.save_extra(MARKUP_EXTRA, &doc.markup)?;
         }
         Ok(())
     };
