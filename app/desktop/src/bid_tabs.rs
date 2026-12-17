@@ -1,0 +1,822 @@
+//! Bid window edit tabs: items, Condition lines, markups and payroll. Each tab draws over a
+//! `&mut Estimate` and returns `Edit` so the window re-prices and marks the project dirty.
+//! Structural changes (add, delete, rename) go through `bid_edit`, which is unit tested.
+
+use eframe::egui;
+use rea_bid::labor::{Burden, CrewMember, MAX_BURDENS};
+use rea_bid::markup::{AdditionalMethod, ApplyTo};
+use rea_bid::qty::DirectQty;
+use rea_bid::{Category, Estimate, InsertMode, MarkupMethod, MaterialPrice, QtyMethod, QtySource};
+
+use crate::bid_edit as be;
+
+/// Which part of the Bid window shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tab {
+    #[default]
+    Summary,
+    Items,
+    Lines,
+    Markups,
+    Payroll,
+}
+
+impl Tab {
+    pub const ALL: [Tab; 5] = [
+        Tab::Summary,
+        Tab::Items,
+        Tab::Lines,
+        Tab::Markups,
+        Tab::Payroll,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Tab::Summary => "Summary",
+            Tab::Items => "Items",
+            Tab::Lines => "Condition lines",
+            Tab::Markups => "Markups",
+            Tab::Payroll => "Payroll",
+        }
+    }
+}
+
+/// UI-only state for the edit tabs.
+#[derive(Default)]
+pub struct EditState {
+    pub tab: Tab,
+    cond: usize,
+    new_line_item: String,
+    asm: usize,
+    target: String,
+    /// Category shown in the section markup grid; None edits all five at once.
+    markup_cat: Option<Category>,
+    code_buf: Option<(usize, String)>,
+    class_buf: Option<(usize, String)>,
+}
+
+/// What a tab did this frame.
+#[derive(Debug, Default)]
+pub struct Edit {
+    pub changed: bool,
+    pub msg: Option<Result<String, String>>,
+}
+
+impl Edit {
+    fn ok(&mut self, s: String) {
+        self.changed = true;
+        self.msg = Some(Ok(s));
+    }
+    fn err(&mut self, s: String) {
+        self.msg = Some(Err(s));
+    }
+}
+
+fn num(ui: &mut egui::Ui, v: &mut f64, speed: f64) -> bool {
+    ui.add(egui::DragValue::new(v).speed(speed).max_decimals(4))
+        .changed()
+}
+
+/// A text box whose value is committed only on focus loss, so a code or name is checked
+/// once, not on every key. Returns the new text when it differs.
+fn committed(
+    ui: &mut egui::Ui,
+    buf: &mut Option<(usize, String)>,
+    idx: usize,
+    current: &str,
+) -> Option<String> {
+    let mut s = match buf {
+        Some((i, s)) if *i == idx => s.clone(),
+        _ => current.to_string(),
+    };
+    let r = ui.add(egui::TextEdit::singleline(&mut s).desired_width(90.0));
+    if r.has_focus() {
+        *buf = Some((idx, s.clone()));
+    }
+    if r.lost_focus() {
+        *buf = None;
+        if s != current {
+            return Some(s);
+        }
+    }
+    None
+}
+
+enum ItemAct {
+    Delete(usize),
+    Rename(usize, String),
+    Labor(usize, bool),
+}
+
+// shortcut: one table row per item; OC factors, default height and labor code are
+// edited only through JSON import for now.
+/// Items: code, description, UOM, section, waste, material price, labor production and
+/// crew (QB-05-001, QB-05-016, QB-05-089 to QB-05-104).
+pub fn items_tab(ui: &mut egui::Ui, est: &mut Estimate, st: &mut EditState) -> Edit {
+    let mut out = Edit::default();
+    if ui.button("Add item").clicked() {
+        let i = be::add_item(est);
+        out.ok(format!("Added item {}", est.items[i].code));
+    }
+    let classes: Vec<String> = est.payroll.iter().map(|p| p.name.clone()).collect();
+    let uses: Vec<usize> = est
+        .items
+        .iter()
+        .map(|i| be::item_uses(est, &i.code))
+        .collect();
+    let mut act = None;
+    egui::Grid::new("bid_items")
+        .striped(true)
+        .num_columns(10)
+        .show(ui, |ui| {
+            for h in [
+                "Code",
+                "Description",
+                "UOM",
+                "Section",
+                "Waste %",
+                "Material",
+                "Price",
+                "Per / units",
+                "Labor per hr",
+                "Crew",
+                "",
+            ] {
+                ui.strong(h);
+            }
+            ui.end_row();
+            for (i, item) in est.items.iter_mut().enumerate() {
+                let ch = &mut out.changed;
+                if let Some(s) = committed(ui, &mut st.code_buf, i, &item.code) {
+                    act = Some(ItemAct::Rename(i, s));
+                }
+                *ch |= ui
+                    .add(egui::TextEdit::singleline(&mut item.description).desired_width(140.0))
+                    .changed();
+                egui::ComboBox::from_id_salt(("uom", i))
+                    .width(50.0)
+                    .selected_text(item.uom.label())
+                    .show_ui(ui, |ui| {
+                        for u in be::UOMS {
+                            *ch |= ui.selectable_value(&mut item.uom, u, u.label()).changed();
+                        }
+                    });
+                *ch |= ui
+                    .add(egui::TextEdit::singleline(&mut item.section).desired_width(70.0))
+                    .changed();
+                *ch |= num(ui, &mut item.waste_pct, 0.5);
+                let kind = match item.material {
+                    None => 0,
+                    Some(MaterialPrice::PerUnit { .. }) => 1,
+                    Some(MaterialPrice::PerContainer { .. }) => 2,
+                };
+                let mut k = kind;
+                egui::ComboBox::from_id_salt(("mat", i))
+                    .width(80.0)
+                    .selected_text(["None", "Per unit", "Container"][k])
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut k, 0, "None");
+                        ui.selectable_value(&mut k, 1, "Per unit");
+                        ui.selectable_value(&mut k, 2, "Container");
+                    });
+                if k != kind {
+                    *ch = true;
+                    item.material = match k {
+                        1 => Some(MaterialPrice::PerUnit {
+                            price: 0.0,
+                            per: 1.0,
+                        }),
+                        2 => Some(MaterialPrice::PerContainer {
+                            price: 0.0,
+                            units: 1.0,
+                        }),
+                        _ => None,
+                    };
+                }
+                match &mut item.material {
+                    Some(MaterialPrice::PerUnit { price, per }) => {
+                        *ch |= num(ui, price, 0.01);
+                        // QB-07-058: price per 1, 100 or 1000 units.
+                        egui::ComboBox::from_id_salt(("per", i))
+                            .width(50.0)
+                            .selected_text(format!("/{per}"))
+                            .show_ui(ui, |ui| {
+                                for p in [1.0, 100.0, 1000.0] {
+                                    *ch |= ui.selectable_value(per, p, format!("/{p}")).changed();
+                                }
+                            });
+                    }
+                    Some(MaterialPrice::PerContainer { price, units }) => {
+                        *ch |= num(ui, price, 0.01);
+                        *ch |= num(ui, units, 1.0);
+                    }
+                    None => {
+                        ui.label("");
+                        ui.label("");
+                    }
+                }
+                let mut has_labor = item.labor.is_some();
+                match &mut item.labor {
+                    Some(l) => {
+                        ui.horizontal(|ui| {
+                            if ui.checkbox(&mut has_labor, "").changed() {
+                                act = Some(ItemAct::Labor(i, false));
+                            }
+                            *ch |= num(ui, &mut l.per_hour, 0.5);
+                        });
+                        ui.vertical(|ui| {
+                            let mut drop = None;
+                            for (m, cm) in l.crew.iter_mut().enumerate() {
+                                ui.horizontal(|ui| {
+                                    *ch |= num(ui, &mut cm.count, 0.1);
+                                    egui::ComboBox::from_id_salt(("crew", i, m))
+                                        .width(80.0)
+                                        .selected_text(cm.class.as_str())
+                                        .show_ui(ui, |ui| {
+                                            for c in &classes {
+                                                *ch |= ui
+                                                    .selectable_value(&mut cm.class, c.clone(), c)
+                                                    .changed();
+                                            }
+                                        });
+                                    if ui.small_button("x").clicked() {
+                                        drop = Some(m);
+                                    }
+                                });
+                            }
+                            if let Some(m) = drop {
+                                l.crew.remove(m);
+                                *ch = true;
+                            }
+                            if ui.small_button("+ crew").clicked() {
+                                l.crew.push(CrewMember {
+                                    class: classes.first().cloned().unwrap_or_default(),
+                                    count: 1.0,
+                                });
+                                *ch = true;
+                            }
+                        });
+                    }
+                    None => {
+                        if ui.checkbox(&mut has_labor, "").changed() {
+                            act = Some(ItemAct::Labor(i, true));
+                        }
+                        ui.label("");
+                    }
+                }
+                let n = uses[i];
+                let hover = if n == 0 {
+                    "Delete this item".to_string()
+                } else {
+                    format!("Delete this item and the {n} line(s) that use it")
+                };
+                if ui.small_button("Delete").on_hover_text(hover).clicked() {
+                    act = Some(ItemAct::Delete(i));
+                }
+                ui.end_row();
+            }
+        });
+    match act {
+        Some(ItemAct::Delete(i)) => match be::delete_item(est, i) {
+            Ok(n) => out.ok(format!("Deleted item and {n} line(s)")),
+            Err(e) => out.err(e),
+        },
+        Some(ItemAct::Rename(i, s)) => match be::rename_item(est, i, &s) {
+            Ok(()) => out.ok(format!("Item code is now {}", s.trim())),
+            Err(e) => out.err(e),
+        },
+        Some(ItemAct::Labor(i, on)) => {
+            be::set_labor(est, i, on);
+            out.changed = true;
+        }
+        None => {}
+    }
+    out
+}
+
+const METHODS: [(&str, QtyMethod); 6] = [
+    (
+        "Standard",
+        QtyMethod::Standard {
+            horizontal: false,
+            continuous: false,
+        },
+    ),
+    (
+        "Horizontal",
+        QtyMethod::Standard {
+            horizontal: true,
+            continuous: false,
+        },
+    ),
+    (
+        "Continuous",
+        QtyMethod::Standard {
+            horizontal: false,
+            continuous: true,
+        },
+    ),
+    (
+        "Horiz + cont",
+        QtyMethod::Standard {
+            horizontal: true,
+            continuous: true,
+        },
+    ),
+    ("Qty x height", QtyMethod::QtyTimesHeight),
+    ("Condition qty", QtyMethod::ConditionQty),
+];
+
+fn method_label(m: QtyMethod) -> &'static str {
+    METHODS
+        .iter()
+        .find(|(_, x)| *x == m)
+        .map_or("?", |(l, _)| l)
+}
+
+/// Condition lines: item, quantity source, method, height, on center, layers, direct
+/// quantity; add from an item, delete, insert an assembly (QB-07-051 to QB-07-073,
+/// QB-05-037 to QB-05-061).
+pub fn lines_tab(ui: &mut egui::Ui, est: &mut Estimate, st: &mut EditState) -> Edit {
+    let mut out = Edit::default();
+    if est.conditions.is_empty() {
+        ui.label("No Conditions yet. Pull quantities from takeoff first.");
+        return out;
+    }
+    st.cond = st.cond.min(est.conditions.len() - 1);
+    let codes: Vec<String> = est.items.iter().map(|i| i.code.clone()).collect();
+    ui.horizontal(|ui| {
+        ui.label("Condition");
+        egui::ComboBox::from_id_salt("bid_cond")
+            .width(220.0)
+            .selected_text({
+                let c = &est.conditions[st.cond];
+                format!("{} {}", c.number, c.name)
+            })
+            .show_ui(ui, |ui| {
+                for (i, c) in est.conditions.iter().enumerate() {
+                    ui.selectable_value(&mut st.cond, i, format!("{} {}", c.number, c.name));
+                }
+            });
+        let c = &mut est.conditions[st.cond];
+        for q in 0..3 {
+            ui.label(format!(
+                "Q{} {:.2} {}",
+                q + 1,
+                c.quantities[q],
+                c.uoms[q].map_or("", |u| u.label())
+            ));
+        }
+        ui.label("Height ft");
+        out.changed |= num(ui, &mut c.height, 0.1);
+    });
+    let ci = st.cond;
+    let mut drop = None;
+    egui::Grid::new("bid_lines")
+        .striped(true)
+        .num_columns(9)
+        .show(ui, |ui| {
+            for h in [
+                "Item",
+                "Qty",
+                "Method",
+                "Height ft",
+                "OC ft",
+                "Layers",
+                "Direct qty",
+                "",
+            ] {
+                ui.strong(h);
+            }
+            ui.end_row();
+            let c = &mut est.conditions[ci];
+            let cond_qtys = c.quantities;
+            for (li, l) in c.lines.iter_mut().enumerate() {
+                let ch = &mut out.changed;
+                egui::ComboBox::from_id_salt(("line_item", li))
+                    .width(100.0)
+                    .selected_text(l.item.as_str())
+                    .show_ui(ui, |ui| {
+                        for code in &codes {
+                            *ch |= ui
+                                .selectable_value(&mut l.item, code.clone(), code)
+                                .changed();
+                        }
+                    });
+                egui::ComboBox::from_id_salt(("line_q", li))
+                    .width(40.0)
+                    .selected_text(format!("Q{}", l.qty_source.index() + 1))
+                    .show_ui(ui, |ui| {
+                        for (q, s) in [QtySource::Q1, QtySource::Q2, QtySource::Q3]
+                            .into_iter()
+                            .enumerate()
+                        {
+                            *ch |= ui
+                                .selectable_value(&mut l.qty_source, s, format!("Q{}", q + 1))
+                                .changed();
+                        }
+                    });
+                egui::ComboBox::from_id_salt(("line_m", li))
+                    .width(100.0)
+                    .selected_text(method_label(l.method))
+                    .show_ui(ui, |ui| {
+                        for (label, m) in METHODS {
+                            *ch |= ui.selectable_value(&mut l.method, m, label).changed();
+                        }
+                    });
+                ui.horizontal(|ui| {
+                    let mut own = l.height.is_some();
+                    if ui
+                        .checkbox(&mut own, "")
+                        .on_hover_text("Off: item default height, then Condition height")
+                        .changed()
+                    {
+                        l.height = own.then_some(0.0);
+                        *ch = true;
+                    }
+                    if let Some(h) = &mut l.height {
+                        *ch |= num(ui, h, 0.1);
+                    }
+                });
+                *ch |= num(ui, &mut l.on_center, 0.05);
+                *ch |= num(ui, &mut l.layers, 1.0);
+                ui.horizontal(|ui| {
+                    let mut on = l.direct.is_some();
+                    if ui
+                        .checkbox(&mut on, "")
+                        .on_hover_text("Typed quantity that keeps its ratio (QB-05-042)")
+                        .changed()
+                    {
+                        l.direct = on.then_some(DirectQty {
+                            entered: 0.0,
+                            cond_qty_at_entry: cond_qtys[l.qty_source.index()],
+                        });
+                        *ch = true;
+                    }
+                    if let Some(d) = &mut l.direct {
+                        if num(ui, &mut d.entered, 1.0) {
+                            d.cond_qty_at_entry = cond_qtys[l.qty_source.index()];
+                            *ch = true;
+                        }
+                    }
+                });
+                if ui.small_button("Delete").clicked() {
+                    drop = Some(li);
+                }
+                ui.end_row();
+            }
+        });
+    if let Some(li) = drop {
+        match be::delete_line(est, ci, li) {
+            Ok(()) => out.ok("Deleted line".into()),
+            Err(e) => out.err(e),
+        }
+    }
+    ui.separator();
+    ui.horizontal(|ui| {
+        if !codes.contains(&st.new_line_item) {
+            st.new_line_item = codes.first().cloned().unwrap_or_default();
+        }
+        egui::ComboBox::from_id_salt("new_line_item")
+            .width(120.0)
+            .selected_text(st.new_line_item.as_str())
+            .show_ui(ui, |ui| {
+                for code in &codes {
+                    ui.selectable_value(&mut st.new_line_item, code.clone(), code);
+                }
+            });
+        if ui
+            .add_enabled(!codes.is_empty(), egui::Button::new("Add line"))
+            .clicked()
+        {
+            match be::add_line(est, ci, &st.new_line_item) {
+                Ok(_) => out.ok(format!("Added line {}", st.new_line_item)),
+                Err(e) => out.err(e),
+            }
+        }
+        ui.separator();
+        if est.assemblies.is_empty() {
+            ui.label("No assemblies in this bid");
+            return;
+        }
+        st.asm = st.asm.min(est.assemblies.len() - 1);
+        egui::ComboBox::from_id_salt("bid_asm")
+            .width(140.0)
+            .selected_text(est.assemblies[st.asm].name.as_str())
+            .show_ui(ui, |ui| {
+                for (i, a) in est.assemblies.iter().enumerate() {
+                    ui.selectable_value(&mut st.asm, i, &a.name);
+                }
+            });
+        for (label, mode) in [
+            ("Append assembly", InsertMode::Append),
+            ("Replace with assembly", InsertMode::Replace),
+        ] {
+            if ui.button(label).clicked() {
+                match be::insert_assembly(est, ci, st.asm, mode) {
+                    Ok(n) => out.ok(format!("Inserted assembly; {n} line(s)")),
+                    Err(e) => out.err(e),
+                }
+            }
+        }
+    });
+    out
+}
+
+/// Reads the shown category, or Material when all five edit together.
+// shortcut: "All five" shows the Material value and overwrites every category on edit;
+// pick one category to see or keep mixed values.
+fn pc_get(p: &rea_bid::PerCategory, cat: Option<Category>) -> f64 {
+    p.get(cat.unwrap_or(Category::Material))
+}
+
+fn pc_set(p: &mut rea_bid::PerCategory, cat: Option<Category>, v: f64) {
+    match cat {
+        Some(c) => p.0[c.index()] = v,
+        None => *p = rea_bid::PerCategory::uniform(v),
+    }
+}
+
+/// Markups: per-section overhead, profit, tax, escalation; additional markups; markup
+/// method; target selling price back-solve (QB-08-015, QB-08-016, QB-08-055 to
+/// QB-08-070, QB-11-005 to QB-11-009).
+pub fn markups_tab(ui: &mut egui::Ui, est: &mut Estimate, st: &mut EditState) -> Edit {
+    let mut out = Edit::default();
+    ui.horizontal(|ui| {
+        ui.label("Markup method");
+        let m = &mut est.options.markup_method;
+        out.changed |= ui
+            .selectable_value(m, MarkupMethod::Straight, "Straight")
+            .changed();
+        out.changed |= ui
+            .selectable_value(m, MarkupMethod::Gross, "Gross")
+            .changed();
+        ui.separator();
+        ui.label("Category");
+        egui::ComboBox::from_id_salt("markup_cat")
+            .selected_text(st.markup_cat.map_or("All five", Category::label))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut st.markup_cat, None, "All five");
+                for c in Category::ALL {
+                    ui.selectable_value(&mut st.markup_cat, Some(c), c.label());
+                }
+            });
+    });
+    let cat = st.markup_cat;
+    egui::Grid::new("bid_sections")
+        .striped(true)
+        .num_columns(5)
+        .show(ui, |ui| {
+            for h in ["Section", "Overhead %", "Profit %", "Tax %", "Escalation %"] {
+                ui.strong(h);
+            }
+            ui.end_row();
+            for s in be::sections(est) {
+                ui.label(&s);
+                let m = be::section_markup(est, &s);
+                for p in [
+                    &mut m.overhead_pct,
+                    &mut m.profit_pct,
+                    &mut m.tax_pct,
+                    &mut m.escalation_pct,
+                ] {
+                    let mut v = pc_get(p, cat);
+                    if num(ui, &mut v, 0.1) {
+                        pc_set(p, cat, v);
+                        out.changed = true;
+                    }
+                }
+                ui.end_row();
+            }
+        });
+    ui.separator();
+    ui.horizontal(|ui| {
+        ui.strong("Additional markups");
+        if ui.button("Add").clicked() {
+            be::add_additional(est);
+            out.ok("Added markup row".into());
+        }
+    });
+    let mut drop = None;
+    egui::Grid::new("bid_additional")
+        .striped(true)
+        .num_columns(5)
+        .show(ui, |ui| {
+            for (i, a) in est.additional.iter_mut().enumerate() {
+                let ch = &mut out.changed;
+                *ch |= ui
+                    .add(egui::TextEdit::singleline(&mut a.description).desired_width(140.0))
+                    .changed();
+                let kind = match a.method {
+                    AdditionalMethod::Amount(_) => 0,
+                    AdditionalMethod::Percent { gross: false, .. } => 1,
+                    AdditionalMethod::Percent { gross: true, .. } => 2,
+                    AdditionalMethod::PerThousand(_) => 3,
+                    AdditionalMethod::Subtotal => 4,
+                };
+                const KINDS: [&str; 5] = ["Amount", "Percent", "Gross %", "Per 1000", "Subtotal"];
+                let mut k = kind;
+                egui::ComboBox::from_id_salt(("add_kind", i))
+                    .width(80.0)
+                    .selected_text(KINDS[k])
+                    .show_ui(ui, |ui| {
+                        for (j, l) in KINDS.iter().enumerate() {
+                            ui.selectable_value(&mut k, j, *l);
+                        }
+                    });
+                if k != kind {
+                    a.method = match k {
+                        0 => AdditionalMethod::Amount(0.0),
+                        1 | 2 => AdditionalMethod::Percent {
+                            pct: 0.0,
+                            gross: k == 2,
+                        },
+                        3 => AdditionalMethod::PerThousand(0.0),
+                        _ => AdditionalMethod::Subtotal,
+                    };
+                    *ch = true;
+                }
+                match &mut a.method {
+                    AdditionalMethod::Amount(v) | AdditionalMethod::PerThousand(v) => {
+                        *ch |= num(ui, v, 1.0);
+                    }
+                    AdditionalMethod::Percent { pct, .. } => *ch |= num(ui, pct, 0.1),
+                    AdditionalMethod::Subtotal => {
+                        ui.label("");
+                    }
+                }
+                let apply_label = |t: ApplyTo| match t {
+                    ApplyTo::SellingSubtotal => "Selling subtotal".to_string(),
+                    ApplyTo::DirectCost => "Direct cost".to_string(),
+                    ApplyTo::RunningTotal => "Running total".to_string(),
+                    ApplyTo::Row(r) => format!("Row {}", r + 1),
+                };
+                egui::ComboBox::from_id_salt(("add_to", i))
+                    .width(110.0)
+                    .selected_text(apply_label(a.apply_to))
+                    .show_ui(ui, |ui| {
+                        let mut opts = vec![
+                            ApplyTo::SellingSubtotal,
+                            ApplyTo::DirectCost,
+                            ApplyTo::RunningTotal,
+                        ];
+                        opts.extend((0..i).map(ApplyTo::Row));
+                        for t in opts {
+                            *ch |= ui
+                                .selectable_value(&mut a.apply_to, t, apply_label(t))
+                                .changed();
+                        }
+                    });
+                if ui.small_button("Delete").clicked() {
+                    drop = Some(i);
+                }
+                ui.end_row();
+            }
+        });
+    if let Some(i) = drop {
+        match be::delete_additional(est, i) {
+            Ok(()) => out.ok("Deleted markup row".into()),
+            Err(e) => out.err(e),
+        }
+    }
+    ui.separator();
+    ui.horizontal(|ui| {
+        ui.label("Target selling price");
+        let r = ui.add(egui::TextEdit::singleline(&mut st.target).desired_width(100.0));
+        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if ui
+            .button("Solve")
+            .on_hover_text("Sets one profit percent on every section to reach this price")
+            .clicked()
+            || enter
+        {
+            match be::solve_target(est, &st.target) {
+                Ok(p) => out.ok(format!("Profit set to {p:.3}% on every section")),
+                Err(e) => out.err(e),
+            }
+        }
+    });
+    out
+}
+
+enum ClassAct {
+    Delete(usize),
+    Rename(usize, String),
+}
+
+/// Payroll: classes with base wage and up to eight burdens (QB-03-013 to QB-03-016).
+pub fn payroll_tab(ui: &mut egui::Ui, est: &mut Estimate, st: &mut EditState) -> Edit {
+    let mut out = Edit::default();
+    if ui.button("Add class").clicked() {
+        let i = be::add_class(est);
+        out.ok(format!("Added payroll class {}", est.payroll[i].name));
+    }
+    let uses: Vec<usize> = est
+        .payroll
+        .iter()
+        .map(|p| be::class_uses(est, &p.name))
+        .collect();
+    let mut act = None;
+    egui::Grid::new("bid_payroll")
+        .striped(true)
+        .num_columns(5)
+        .show(ui, |ui| {
+            for h in ["Class", "Base wage", "Burdens", "Total burden", ""] {
+                ui.strong(h);
+            }
+            ui.end_row();
+            for (i, p) in est.payroll.iter_mut().enumerate() {
+                let ch = &mut out.changed;
+                if let Some(s) = committed(ui, &mut st.class_buf, i, &p.name) {
+                    act = Some(ClassAct::Rename(i, s));
+                }
+                *ch |= num(ui, &mut p.base_wage, 0.25);
+                ui.vertical(|ui| {
+                    let mut drop = None;
+                    for (b, burden) in p.burdens.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            let is_pct = matches!(burden, Burden::Percent(_));
+                            let mut pct = is_pct;
+                            ui.selectable_value(&mut pct, true, "%");
+                            ui.selectable_value(&mut pct, false, "$/hr");
+                            if pct != is_pct {
+                                *burden = if pct {
+                                    Burden::Percent(0.0)
+                                } else {
+                                    Burden::Amount(0.0)
+                                };
+                                *ch = true;
+                            }
+                            let (Burden::Percent(v) | Burden::Amount(v)) = burden;
+                            *ch |= num(ui, v, 0.1);
+                            if ui.small_button("x").clicked() {
+                                drop = Some(b);
+                            }
+                        });
+                    }
+                    if let Some(b) = drop {
+                        p.burdens.remove(b);
+                        *ch = true;
+                    }
+                    if ui
+                        .add_enabled(
+                            p.burdens.len() < MAX_BURDENS,
+                            egui::Button::new("+ burden").small(),
+                        )
+                        .clicked()
+                    {
+                        p.burdens.push(Burden::Percent(0.0));
+                        *ch = true;
+                    }
+                });
+                ui.label(
+                    p.burden_pct()
+                        .map_or_else(|e| e.to_string(), |v| format!("{v:.2}%")),
+                );
+                let n = uses[i];
+                let del = ui.add_enabled(n == 0, egui::Button::new("Delete").small());
+                if del
+                    .on_disabled_hover_text(format!("Used by {n} crew row(s)"))
+                    .clicked()
+                {
+                    act = Some(ClassAct::Delete(i));
+                }
+                ui.end_row();
+            }
+        });
+    match act {
+        Some(ClassAct::Delete(i)) => match be::delete_class(est, i) {
+            Ok(()) => out.ok("Deleted payroll class".into()),
+            Err(e) => out.err(e),
+        },
+        Some(ClassAct::Rename(i, s)) => match be::rename_class(est, i, &s) {
+            Ok(()) => out.ok(format!("Payroll class is now {}", s.trim())),
+            Err(e) => out.err(e),
+        },
+        None => {}
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every line method has a distinct label so the combo round-trips.
+    #[test]
+    fn method_labels_round_trip() {
+        for (l, m) in METHODS {
+            assert_eq!(method_label(m), l);
+        }
+    }
+
+    #[test]
+    fn per_category_all_or_one() {
+        let mut p = rea_bid::PerCategory::default();
+        pc_set(&mut p, None, 5.0);
+        assert_eq!(p.0, [5.0; 5]);
+        pc_set(&mut p, Some(Category::Labor), 2.0);
+        assert_eq!(pc_get(&p, Some(Category::Labor)), 2.0);
+        assert_eq!(pc_get(&p, None), 5.0);
+    }
+}

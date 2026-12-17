@@ -10,6 +10,7 @@ use rea_bid::takeoff::{sync, SyncReport, TakeoffQty};
 use rea_bid::{Category, Estimate, Priced, Uom};
 use rea_core::model::Id;
 
+use crate::bid_tabs::{self, EditState, Tab};
 use crate::doc::Doc;
 use crate::quantities::SummaryRow;
 
@@ -116,6 +117,7 @@ pub struct BidUi {
     modified: bool,
     /// Changed since the App last copied the estimate into the project.
     changed: bool,
+    edit: EditState,
 }
 
 impl BidUi {
@@ -141,6 +143,13 @@ impl BidUi {
     /// True once after the estimate changed, so the App can store it in the project.
     pub fn take_changed(&mut self) -> bool {
         std::mem::take(&mut self.changed)
+    }
+
+    /// After an edit in a tab: re-price and mark the estimate and project changed.
+    fn edited(&mut self) {
+        self.changed = true;
+        self.modified = true;
+        self.reprice();
     }
 
     fn reprice(&mut self) {
@@ -303,10 +312,57 @@ impl BidUi {
             }
         });
         ui.separator();
-        let Some(est) = &self.estimate else {
+        let Some(est) = self.estimate.as_mut() else {
             ui.label("Import an estimate file, start a new one, or pull quantities from takeoff.");
             return msg;
         };
+        ui.horizontal(|ui| {
+            ui.label("Name");
+            if ui.text_edit_singleline(&mut est.name).changed() {
+                self.changed = true;
+                self.modified = true;
+            }
+            ui.separator();
+            for t in Tab::ALL {
+                ui.selectable_value(&mut self.edit.tab, t, t.label());
+            }
+        });
+        if self.edit.tab != Tab::Summary {
+            let st = &mut self.edit;
+            let tab = st.tab;
+            let edit = egui::ScrollArea::both()
+                .id_salt("bid_edit")
+                .max_height(ui.available_height() - 40.0)
+                .show(ui, |ui| match tab {
+                    Tab::Items => bid_tabs::items_tab(ui, est, st),
+                    Tab::Lines => bid_tabs::lines_tab(ui, est, st),
+                    Tab::Markups => bid_tabs::markups_tab(ui, est, st),
+                    Tab::Payroll | Tab::Summary => bid_tabs::payroll_tab(ui, est, st),
+                })
+                .inner;
+            if edit.changed {
+                self.edited();
+            }
+            if edit.msg.is_some() {
+                msg = edit.msg;
+            }
+            ui.separator();
+            match &self.priced {
+                Some(Ok(p)) => {
+                    ui.strong(format!(
+                        "Selling subtotal {}   Bid total {}",
+                        money(p.selling_subtotal),
+                        money(p.bid_total)
+                    ));
+                }
+                Some(Err(e)) => {
+                    ui.colored_label(egui::Color32::from_rgb(220, 60, 40), e);
+                }
+                None => {}
+            }
+            return msg;
+        }
+        let est = &*est;
         ui.label(format!(
             "{}{}{}",
             est.name,
