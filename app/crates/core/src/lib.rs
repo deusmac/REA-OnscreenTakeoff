@@ -4,6 +4,7 @@
 
 pub mod area;
 pub mod count;
+pub mod estimate_tab;
 pub mod linear;
 pub mod model;
 pub mod ost_totals;
@@ -12,6 +13,7 @@ pub mod snap;
 pub mod summary;
 pub mod typicals;
 pub mod units;
+pub mod zones;
 
 /// Crate version, shown in the app status bar.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
