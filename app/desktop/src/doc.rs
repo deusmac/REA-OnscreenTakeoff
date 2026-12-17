@@ -451,6 +451,32 @@ impl Doc {
         Ok(new_id)
     }
 
+    /// Adds `ring` as a backout (hole) of the area takeoff `id` (OST-06-098 to
+    /// OST-06-100). The ring must lie inside the area and clear its other backouts; the
+    /// area quantity then drops by the hole (Area = A - BA).
+    // shortcut: the backout is stored inside its parent polygon, not as its own takeoff
+    // object; moving, copying or filling a backout with another Condition (OST-06-099,
+    // OST-06-100, OST-09-032) waits for backouts as separate objects.
+    pub fn add_backout(&mut self, id: Id, ring: Vec<Point>) -> Result<(), String> {
+        let t = self
+            .takeoffs
+            .iter()
+            .find(|t| t.id == id)
+            .ok_or("That takeoff no longer exists.")?;
+        let Geometry::Polygon { outer, backouts } = &t.geometry else {
+            return Err("A backout can only be drawn inside an area takeoff.".into());
+        };
+        rea_core::backout::validate_backout(outer, backouts, &ring)
+            .map_err(|e| format!("Cannot add the backout: {e}."))?;
+        self.checkpoint();
+        if let Some(Geometry::Polygon { backouts, .. }) =
+            self.takeoff_mut(id).map(|t| &mut t.geometry)
+        {
+            backouts.push(ring);
+        }
+        Ok(())
+    }
+
     pub fn new_condition(&self, style: ConditionStyle) -> Condition {
         let number = self.conditions.iter().map(|c| c.number).max().unwrap_or(0) + 1;
         let style_name = match style {
@@ -588,6 +614,7 @@ impl Doc {
             .filter_map(|p| Some((p.id, p.scale.as_ref()?.real_per_page_unit)))
             .collect();
         let mut takeoffs = Vec::with_capacity(self.takeoffs.len());
+        let mut next_backout_uid: Id = 0;
         for t in &self.takeoffs {
             let tpl = self.ost.takeoffs.get(&t.id);
             if let Some((_, o)) = tpl.filter(|(g, _)| *g == t.geometry) {
@@ -628,12 +655,25 @@ impl Doc {
                         });
                     }
                 }
-                // shortcut: backout rings drawn in our geometry are not sent; we do not
-                // draw backouts yet (OST backouts arrive as their own takeoffs).
-                Geometry::Polygon { outer, .. } => takeoffs.push(OstTakeoff {
-                    position: outer.iter().flat_map(|p| [p.x * s, p.y * s]).collect(),
-                    ..base
-                }),
+                // Backout rings drawn in our geometry go as child area takeoffs of their
+                // parent, the way OST stores them (OST-06-098). They get negative ids, which
+                // never clash with the positive ids of real takeoffs.
+                Geometry::Polygon { outer, backouts } => {
+                    for ring in backouts {
+                        next_backout_uid -= 1;
+                        takeoffs.push(OstTakeoff {
+                            uid: next_backout_uid,
+                            parent: Some(base.uid),
+                            typ_group: None,
+                            position: ring.iter().flat_map(|p| [p.x * s, p.y * s]).collect(),
+                            ..base.clone()
+                        });
+                    }
+                    takeoffs.push(OstTakeoff {
+                        position: outer.iter().flat_map(|p| [p.x * s, p.y * s]).collect(),
+                        ..base
+                    });
+                }
                 Geometry::Point(p) => {
                     // An attached count keeps its distance and side in front of the point.
                     let mut position = if base.position.len() == 4 {
@@ -1093,6 +1133,38 @@ pub mod tests {
         assert!((q(&rows, 1, 1) - 16.0).abs() < 1e-9);
         // Count: 2 EA.
         assert!((q(&rows, 2, 0) - 2.0).abs() < 1e-9);
+    }
+
+    // OST-06-098: a backout inside the area lowers its total; undo restores it.
+    #[test]
+    fn backout_lowers_area_and_undoes() {
+        let mut d = filled();
+        let area_id = d.takeoffs[1].id;
+        // 36 pt square = 2 ft square = 4 SF out of 16 SF.
+        let hole = vec![
+            pt(18.0, 18.0),
+            pt(54.0, 18.0),
+            pt(54.0, 54.0),
+            pt(18.0, 54.0),
+        ];
+        d.add_backout(area_id, hole).unwrap();
+        assert!((q(&d.summary(), 1, 0) - 12.0).abs() < 1e-9);
+        assert!(d.undo());
+        assert!((q(&d.summary(), 1, 0) - 16.0).abs() < 1e-9);
+    }
+
+    // OST-06-098: a backout outside the area, or on a linear, is refused with no change.
+    #[test]
+    fn backout_outside_or_on_linear_is_refused() {
+        let mut d = filled();
+        let (lin, area) = (d.takeoffs[0].id, d.takeoffs[1].id);
+        let before = d.undo.len();
+        let far = vec![pt(100.0, 100.0), pt(120.0, 100.0), pt(120.0, 120.0)];
+        assert!(d.add_backout(area, far.clone()).is_err());
+        assert!(d.add_backout(lin, far).is_err());
+        assert!(d.add_backout(999, vec![]).is_err());
+        assert_eq!(d.undo.len(), before);
+        assert!((q(&d.summary(), 1, 0) - 16.0).abs() < 1e-9);
     }
 
     // OST-09-015

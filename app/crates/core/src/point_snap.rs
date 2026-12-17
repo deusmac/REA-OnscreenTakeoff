@@ -131,7 +131,9 @@ mod tests {
 
     #[test]
     fn nearby_vertex_snaps() {
-        let hit = snap_to_geometry(pt(98.0, 3.0), [&wall()], 5.0).unwrap().unwrap();
+        let hit = snap_to_geometry(pt(98.0, 3.0), [&wall()], 5.0)
+            .unwrap()
+            .unwrap();
         assert_eq!(hit.kind, SnapKind::Vertex);
         assert_eq!(hit.point, pt(100.0, 0.0));
     }
@@ -139,27 +141,36 @@ mod tests {
     #[test]
     fn vertex_beats_a_nearer_line_point() {
         // The line is 1 away, the vertex 4 away; the vertex wins inside the radius.
-        let hit = snap_to_geometry(pt(96.0, 1.0), [&wall()], 5.0).unwrap().unwrap();
+        let hit = snap_to_geometry(pt(96.0, 1.0), [&wall()], 5.0)
+            .unwrap()
+            .unwrap();
         assert_eq!(hit.kind, SnapKind::Vertex);
     }
 
     #[test]
     fn midpoint_when_no_vertex_is_near() {
-        let hit = snap_to_geometry(pt(52.0, 2.0), [&wall()], 5.0).unwrap().unwrap();
+        let hit = snap_to_geometry(pt(52.0, 2.0), [&wall()], 5.0)
+            .unwrap()
+            .unwrap();
         assert_eq!(hit.kind, SnapKind::Midpoint);
         assert_eq!(hit.point, pt(50.0, 0.0));
     }
 
     #[test]
     fn on_line_projects_onto_the_segment() {
-        let hit = snap_to_geometry(pt(30.0, 4.0), [&wall()], 5.0).unwrap().unwrap();
+        let hit = snap_to_geometry(pt(30.0, 4.0), [&wall()], 5.0)
+            .unwrap()
+            .unwrap();
         assert_eq!(hit.kind, SnapKind::OnLine);
         assert_eq!(hit.point, pt(30.0, 0.0));
     }
 
     #[test]
     fn nothing_within_radius_is_none() {
-        assert_eq!(snap_to_geometry(pt(30.0, 9.0), [&wall()], 5.0).unwrap(), None);
+        assert_eq!(
+            snap_to_geometry(pt(30.0, 9.0), [&wall()], 5.0).unwrap(),
+            None
+        );
         let none: [&Geometry; 0] = [];
         assert_eq!(snap_to_geometry(pt(0.0, 0.0), none, 5.0).unwrap(), None);
     }
@@ -182,7 +193,9 @@ mod tests {
     fn nearest_of_the_same_kind_wins_across_candidates() {
         let a = Geometry::Point(pt(0.0, 0.0));
         let b = Geometry::Point(pt(3.0, 0.0));
-        let hit = snap_to_geometry(pt(2.0, 0.0), [&a, &b], 5.0).unwrap().unwrap();
+        let hit = snap_to_geometry(pt(2.0, 0.0), [&a, &b], 5.0)
+            .unwrap()
+            .unwrap();
         assert_eq!(hit.point, pt(3.0, 0.0));
     }
 

@@ -212,7 +212,11 @@ mod tests {
             Err(BackoutError::TooFewPoints(2))
         );
         assert_eq!(
-            validate_backout(&outer, &[], &[pt(1.0, 1.0), pt(f64::NAN, 2.0), pt(3.0, 1.0)]),
+            validate_backout(
+                &outer,
+                &[],
+                &[pt(1.0, 1.0), pt(f64::NAN, 2.0), pt(3.0, 1.0)]
+            ),
             Err(BackoutError::NotFinite)
         );
         assert_eq!(
