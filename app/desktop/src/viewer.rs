@@ -11,6 +11,7 @@ use rea_core::model::{Geometry, Id, Page, Point};
 use rea_core::revisions::Similarity;
 
 use crate::doc::Doc;
+use crate::page_turn::PageTurn;
 
 /// Longest side, in pixels, of the low-detail whole-page image shown while zooming and panning.
 const BASE_PX: f32 = 2048.0;
@@ -30,6 +31,10 @@ pub struct Viewer {
     pub missing: Vec<String>,
     /// Index into the project's pages.
     pub page: usize,
+    /// Clockwise quarter turns of the current page's view (OST-11-030); set from the doc
+    /// each frame through `set_quarters`. Zoom, offset and the rendered images are in turned
+    /// view points; takeoff stays in unrotated page points.
+    quarters: u32,
     /// Screen points per PDF point.
     pub zoom: f32,
     /// Where the page's top-left corner sits, relative to the viewer's top-left corner.
@@ -47,9 +52,11 @@ pub struct Viewer {
 struct Shown {
     tex: egui::TextureHandle,
     page: usize,
+    /// Quarter turns it was rendered at.
+    quarters: u32,
     /// Pixels per PDF point it was rendered at.
     scale: f32,
-    /// Covered area in PDF points.
+    /// Covered area in view points (turned page; unrotated for the overlay image).
     area: Rect,
 }
 
@@ -97,6 +104,7 @@ impl Viewer {
             sizes,
             missing,
             page: 0,
+            quarters: 0,
             zoom: 1.0,
             offset: Vec2::ZERO,
             fit_pending: true,
@@ -115,6 +123,27 @@ impl Viewer {
             .unwrap_or(Vec2::splat(1.0))
     }
 
+    /// The current page's quarter-turn mapping.
+    pub fn turn(&self) -> PageTurn {
+        let s = self.page_size();
+        PageTurn::new((s.x as f64, s.y as f64), self.quarters)
+    }
+
+    /// Width and height of the current page as shown, turned.
+    pub fn view_size(&self) -> Vec2 {
+        let (w, h) = self.turn().view_size();
+        Vec2::new(w as f32, h as f32)
+    }
+
+    /// Takes the current page's rotation from the doc; a change refits the page.
+    pub fn set_quarters(&mut self, quarters: u32) {
+        let q = quarters % 4;
+        if q != self.quarters {
+            self.quarters = q;
+            self.fit_pending = true;
+        }
+    }
+
     pub fn go_to(&mut self, page: usize) {
         if page < self.sizes.len() && page != self.page {
             self.page = page;
@@ -123,7 +152,7 @@ impl Viewer {
     }
 
     pub fn fit(&mut self, view: Rect) {
-        let size = self.page_size();
+        let size = self.view_size();
         self.zoom = (view.width() / size.x).min(view.height() / size.y) * 0.98;
         self.offset = (view.size() - size * self.zoom) / 2.0;
     }
@@ -136,16 +165,19 @@ impl Viewer {
         self.zoom = new_zoom;
     }
 
+    /// Unrotated page point to screen, through the page's turn.
     pub fn to_screen(&self, view: Rect, p: Point) -> Pos2 {
-        view.min + self.offset + Vec2::new(p.x as f32, p.y as f32) * self.zoom
+        let v = self.turn().to_view(p);
+        view.min + self.offset + Vec2::new(v.x as f32, v.y as f32) * self.zoom
     }
 
+    /// Screen position to unrotated page point, through the page's turn.
     pub fn to_page(&self, view: Rect, s: Pos2) -> Point {
         let v = (s - view.min - self.offset) / self.zoom;
-        Point {
+        self.turn().to_page(Point {
             x: v.x as f64,
             y: v.y as f64,
-        }
+        })
     }
 
     fn upload(ctx: &egui::Context, name: &str, img: Image) -> egui::TextureHandle {
@@ -166,15 +198,22 @@ impl Viewer {
             return Ok(()); // no plan file: the page shows blank with its takeoffs
         };
         let size = self.page_size();
-        if self.base.as_ref().is_none_or(|b| b.page != self.page) {
+        let turn = self.turn();
+        let q = self.quarters;
+        if self
+            .base
+            .as_ref()
+            .is_none_or(|b| b.page != self.page || b.quarters != q)
+        {
             let started = Instant::now();
             let scale = BASE_PX / size.x.max(size.y);
-            let img = self.files[fi].render_page(file_page, scale)?;
+            let img = crate::plan::turn(self.files[fi].render_page(file_page, scale)?, q);
             self.base = Some(Shown {
                 tex: Self::upload(ctx, "base", img),
                 page: self.page,
+                quarters: q,
                 scale,
-                area: Rect::from_min_size(Pos2::ZERO, size),
+                area: Rect::from_min_size(Pos2::ZERO, self.view_size()),
             });
             self.detail = None;
             self.last_render_ms = started.elapsed().as_millis();
@@ -186,9 +225,10 @@ impl Viewer {
             Pos2::ZERO - self.offset / self.zoom,
             view.size() / self.zoom,
         )
-        .intersect(Rect::from_min_size(Pos2::ZERO, size));
+        .intersect(Rect::from_min_size(Pos2::ZERO, self.view_size()));
         let up_to_date = self.detail.as_ref().is_some_and(|d| {
             d.page == self.page
+                && d.quarters == q
                 && (d.scale - scale).abs() < scale * 0.01
                 && d.area.contains_rect(visible)
         });
@@ -200,7 +240,10 @@ impl Viewer {
             return Ok(());
         }
         let started = Instant::now();
-        let px = Rect::from_min_max((visible.min * scale).floor(), (visible.max * scale).ceil());
+        // The visible view area back on the unrotated page, rendered there, then turned.
+        let (pmin, pmax) = turn.view_rect_to_page(to_point(visible.min), to_point(visible.max));
+        let on_page = Rect::from_min_max(to_pos(pmin), to_pos(pmax));
+        let px = Rect::from_min_max((on_page.min * scale).floor(), (on_page.max * scale).ceil());
         let img = self.files[fi].render_region(
             file_page,
             scale,
@@ -209,11 +252,14 @@ impl Viewer {
             px.width().max(1.0) as i32,
             px.height().max(1.0) as i32,
         )?;
+        let (vmin, vmax) =
+            turn.page_rect_to_view(to_point(px.min / scale), to_point(px.max / scale));
         self.detail = Some(Shown {
-            tex: Self::upload(ctx, "detail", img),
+            tex: Self::upload(ctx, "detail", crate::plan::turn(img, q)),
             page: self.page,
+            quarters: q,
             scale,
-            area: Rect::from_min_max(px.min / scale, px.max / scale),
+            area: Rect::from_min_max(to_pos(vmin), to_pos(vmax)),
         });
         self.last_render_ms = started.elapsed().as_millis();
         Ok(())
@@ -242,6 +288,7 @@ impl Viewer {
         self.overlay = Some(Shown {
             tex: Self::upload(ctx, "overlay", img),
             page,
+            quarters: 0,
             scale,
             area: Rect::from_min_size(Pos2::ZERO, size),
         });
@@ -292,23 +339,26 @@ impl Viewer {
             )
         };
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-        let page = to_screen(Rect::from_min_size(Pos2::ZERO, self.page_size()));
+        let page = to_screen(Rect::from_min_size(Pos2::ZERO, self.view_size()));
         painter.rect_filled(
             page.translate(Vec2::splat(3.0)),
             0.0,
             Color32::from_black_alpha(60),
         );
         painter.rect_filled(page, 0.0, Color32::WHITE);
-        if let Some(base) = self.base.as_ref().filter(|b| b.page == self.page) {
+        let q = self.quarters;
+        if let Some(base) = self
+            .base
+            .as_ref()
+            .filter(|b| b.page == self.page && b.quarters == q)
+        {
             painter.image(base.tex.id(), to_screen(base.area), uv, Color32::WHITE);
         }
         // A sharp image from an older zoom would sit at the wrong size; skip it.
         let scale = self.zoom * painter.ctx().pixels_per_point();
-        if let Some(detail) = self
-            .detail
-            .as_ref()
-            .filter(|d| d.page == self.page && (d.scale - scale).abs() < scale * 0.01)
-        {
+        if let Some(detail) = self.detail.as_ref().filter(|d| {
+            d.page == self.page && d.quarters == q && (d.scale - scale).abs() < scale * 0.01
+        }) {
             painter.image(detail.tex.id(), to_screen(detail.area), uv, Color32::WHITE);
         }
     }
@@ -353,6 +403,17 @@ impl Viewer {
             }
         }
     }
+}
+
+fn to_point(p: Pos2) -> Point {
+    Point {
+        x: p.x as f64,
+        y: p.y as f64,
+    }
+}
+
+fn to_pos(p: Point) -> Pos2 {
+    Pos2::new(p.x as f32, p.y as f32)
 }
 
 /// Overlay colors (OST-11-049: content only on the overlay shows blue): dark ink becomes

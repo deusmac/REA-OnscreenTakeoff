@@ -82,6 +82,10 @@ const OVERLAYS_EXTRA: &str = "page_overlays";
 /// OST-08-060). A project saved before it existed has none and loads with no markup.
 const MARKUP_EXTRA: &str = "page_markup";
 
+/// Name of the `.reaproj` extra holding each page's view rotation in clockwise quarter
+/// turns, keyed by page id (OST-11-030). A project saved before it existed loads unturned.
+const TURNS_EXTRA: &str = "page_rotation";
+
 pub fn open_reaproj(path: &Path) -> Result<Doc, String> {
     let s = Store::open(path).map_err(|e| e.to_string())?;
     let err = |e: rea_store::StoreError| e.to_string();
@@ -103,6 +107,10 @@ pub fn open_reaproj(path: &Path) -> Result<Doc, String> {
         .unwrap_or_default();
     doc.markup = s
         .load_extra::<rea_core::annotations::Markup>(MARKUP_EXTRA)
+        .map_err(err)?
+        .unwrap_or_default();
+    doc.page_turns = s
+        .load_extra::<HashMap<rea_core::model::Id, u32>>(TURNS_EXTRA)
         .map_err(err)?
         .unwrap_or_default();
     Ok(doc)
@@ -236,6 +244,9 @@ pub fn save(doc: &mut Doc, path: &Path, unpacked: Option<&Path>) -> Result<(), S
         }
         if doc.markup != rea_core::annotations::Markup::default() {
             s.save_extra(MARKUP_EXTRA, &doc.markup)?;
+        }
+        if doc.page_turns.values().any(|q| q % 4 != 0) {
+            s.save_extra(TURNS_EXTRA, &doc.page_turns)?;
         }
         Ok(())
     };
@@ -382,6 +393,26 @@ mod tests {
         let r = open_reaproj(&path).unwrap();
         assert_eq!(r.typicals, d.typicals);
         assert_eq!(r.summary()[0].qty, d.summary()[0].qty);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// OST-11-030: page rotation survives a reopen; an unturned project stores none.
+    #[test]
+    fn page_rotation_round_trips() {
+        let path = std::env::temp_dir().join("opentakeoff_page_rotation.reaproj");
+        let _ = std::fs::remove_file(&path);
+        let mut d = filled();
+        save(&mut d, &path, None).unwrap();
+        let s = Store::open(&path).unwrap();
+        let none: Option<HashMap<rea_core::model::Id, u32>> = s.load_extra(TURNS_EXTRA).unwrap();
+        assert!(none.is_none());
+        drop(s);
+        d.rotate_page(0, true);
+        d.rotate_page(0, true);
+        save(&mut d, &path, None).unwrap();
+        let r = open_reaproj(&path).unwrap();
+        assert_eq!(r.page_quarters(0), 2);
+        assert_eq!(r.page_quarters(1), 0);
         let _ = std::fs::remove_file(&path);
     }
 

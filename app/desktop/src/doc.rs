@@ -248,9 +248,11 @@ struct Snapshot {
     typicals: TypicalSetup,
     overlays: HashMap<Id, Overlay>,
     markup: rea_core::annotations::Markup,
+    page_turns: HashMap<Id, u32>,
 }
 
 mod attach;
+mod rotation;
 
 pub struct Doc {
     pub project: Project,
@@ -268,6 +270,9 @@ pub struct Doc {
     /// Annotations, legend and named views (OST-08-001 to OST-08-060). In undo history;
     /// saved as a project extra. Mutators live in `annotations.rs`.
     pub markup: rea_core::annotations::Markup,
+    /// Clockwise quarter turns of the page view per page id (OST-11-030); pages not listed
+    /// are unturned. In undo history; saved as a project extra. Mutators in `doc/rotation.rs`.
+    pub page_turns: HashMap<Id, u32>,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     /// Bumped on every change; totals are recomputed when it moves.
@@ -288,6 +293,7 @@ impl Doc {
             estimate: None,
             overlays: HashMap::new(),
             markup: Default::default(),
+            page_turns: HashMap::new(),
             undo: Vec::new(),
             redo: Vec::new(),
             rev: 0,
@@ -315,6 +321,7 @@ impl Doc {
             typicals: self.typicals.clone(),
             overlays: self.overlays.clone(),
             markup: self.markup.clone(),
+            page_turns: self.page_turns.clone(),
         }
     }
 
@@ -325,6 +332,7 @@ impl Doc {
         self.typicals = s.typicals;
         self.overlays = s.overlays;
         self.markup = s.markup;
+        self.page_turns = s.page_turns;
         self.rev += 1;
     }
 

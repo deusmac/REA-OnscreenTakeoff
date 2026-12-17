@@ -75,3 +75,17 @@ impl PlanSource {
         })
     }
 }
+
+/// Turns a rendered image clockwise by `quarters` quarter turns (OST-11-030), for showing
+/// a rotated page from either source.
+pub fn turn(img: Image, quarters: u32) -> Image {
+    if quarters.is_multiple_of(4) {
+        return img;
+    }
+    let raster = rea_image::Image {
+        width: img.width,
+        height: img.height,
+        rgba: img.rgba,
+    };
+    from_raster(rea_image::rotate_quarter(&raster, quarters))
+}

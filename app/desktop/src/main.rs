@@ -9,6 +9,7 @@ mod conditions_ui;
 mod doc;
 mod excel;
 mod geom;
+mod page_turn;
 mod plan;
 mod project;
 mod quantities;
@@ -513,6 +514,20 @@ impl eframe::App for App {
         let dialog =
             self.pending.is_some() || self.open.as_ref().is_some_and(|o| o.calibration.is_some());
         if !dialog {
+            // Page rotate (OST-11-030) is consumed first: egui ignores an extra Shift when
+            // matching, so Ctrl+Shift+R would otherwise reach the takeoff rotate on Ctrl+R.
+            let (turn_left, turn_right) = ctx.input_mut(|i| {
+                use egui::{Key, Modifiers as M};
+                (
+                    i.consume_key(M::COMMAND | M::SHIFT, Key::L),
+                    i.consume_key(M::COMMAND | M::SHIFT, Key::R),
+                )
+            });
+            if let Some(o) = &mut self.open {
+                if turn_left || turn_right {
+                    o.doc.rotate_page(o.viewer.page, turn_right);
+                }
+            }
             let (new, open, save, undo, redo) = ctx.input_mut(|i| {
                 use egui::{Key, Modifiers as M};
                 (
@@ -602,6 +617,14 @@ impl eframe::App for App {
                             .clicked()
                         {
                             o.doc.redo();
+                        }
+                    });
+                    ui.menu_button("Page", |ui| {
+                        if ui.button("Rotate page left  Ctrl+Shift+L").clicked() {
+                            o.doc.rotate_page(o.viewer.page, false);
+                        }
+                        if ui.button("Rotate page right  Ctrl+Shift+R").clicked() {
+                            o.doc.rotate_page(o.viewer.page, true);
                         }
                     });
                 }
@@ -835,6 +858,7 @@ impl eframe::App for App {
                     }
                 }
                 let v = &mut o.viewer;
+                v.set_quarters(o.doc.page_quarters(v.page));
                 if v.fit_pending {
                     v.fit(view);
                     v.fit_pending = false;
@@ -881,6 +905,8 @@ impl eframe::App for App {
                     ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
                 }
 
+                // Again here: markup and tools may have changed the page this frame.
+                o.viewer.set_quarters(o.doc.page_quarters(o.viewer.page));
                 let file_page = o.doc.pages[o.viewer.page].file_page_index as usize;
                 if let Err(e) = o.viewer.refresh(&ctx, view, ppp, file_page) {
                     failed = Some(e.to_string());
