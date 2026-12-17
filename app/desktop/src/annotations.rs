@@ -5,12 +5,13 @@ use std::cell::Cell;
 
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 use rea_core::annotations::{
-    cloud_scallops, dimension_label, hit, legend_rows, rect_corners, AnnotKind, Annotation,
-    NamedView,
+    cloud_scallops, dimension_label, hit, legend_rows, link_at, rect_corners, AnnotKind,
+    Annotation, HotLink, NamedView,
 };
 use rea_core::model::{Id, Point};
 
 use crate::doc::Doc;
+use crate::links::{self, LINK_COLOR};
 use crate::viewer::{Viewer, SELECT_COLOR};
 
 /// Default annotation color (OST-08-001 defaults per type are program options).
@@ -58,7 +59,8 @@ impl Doc {
         self.markup.views.push(view);
     }
 
-    /// Deletes a named view. OST-08-030: hot links to it go with it (none yet).
+    /// Deletes a named view. OST-08-035 deletes hot links to it; ours target pages, not
+    /// views, so they stay.
     pub fn delete_view(&mut self, name: &str) -> bool {
         if !self.markup.views.iter().any(|v| v.name == name) {
             return false;
@@ -80,6 +82,8 @@ pub enum MarkTool {
     Rectangle,
     Cloud,
     Dimension,
+    /// Two clicks draw a hot link box to the chosen target. OST-08-036.
+    Link,
 }
 
 pub struct MarkupUi {
@@ -91,6 +95,15 @@ pub struct MarkupUi {
     view_name: String,
     legend_rect: Cell<Option<Rect>>,
     legend_drag: Option<Vec2>,
+    /// Selected hot link (Select tool), separate from annotations.
+    pub selected_link: Option<u64>,
+    /// Target page id for new hot links.
+    link_page: Option<Id>,
+    /// Region of the target page for new hot links; `None` fits the page.
+    link_region: Option<[Point; 2]>,
+    /// The viewer area last painted, to capture the current view as a link target.
+    view_rect: Cell<Option<Rect>>,
+    note: Option<String>,
 }
 
 impl Default for MarkupUi {
@@ -104,6 +117,11 @@ impl Default for MarkupUi {
             view_name: String::new(),
             legend_rect: Cell::new(None),
             legend_drag: None,
+            selected_link: None,
+            link_page: None,
+            link_region: None,
+            view_rect: Cell::new(None),
+            note: None,
         }
     }
 }
@@ -135,10 +153,14 @@ impl MarkupUi {
             self.tool = MarkTool::Off;
             return true;
         }
-        if let Some(id) = self.selected {
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)) {
+        if (self.selected.is_some() || self.selected_link.is_some())
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete))
+        {
+            if let Some(id) = self.selected.take() {
                 doc.delete_annotation(id);
-                self.selected = None;
+            }
+            if let Some(id) = self.selected_link.take() {
+                doc.delete_link(id);
             }
         }
         // Legend drag in Select.
@@ -178,6 +200,35 @@ impl MarkupUi {
                     .rev()
                     .find(|a| a.page_id == page_id && hit(a, p, tol))
                     .map(|a| a.id);
+                // OST-08-038: a link is picked here, since a click elsewhere follows it.
+                self.selected_link = if self.selected.is_none() {
+                    link_at(&doc.markup.links, page_id, p, tol).map(|l| l.id)
+                } else {
+                    None
+                };
+                return true;
+            }
+            MarkTool::Link => {
+                let Some(target_page_id) = self.link_page else {
+                    self.note = Some("Pick a target page first.".into());
+                    return true;
+                };
+                match self.first.take() {
+                    None => self.first = Some(p),
+                    Some(a) => {
+                        let id = doc.add_link(HotLink {
+                            id: 0,
+                            page_id,
+                            a,
+                            b: p,
+                            target_page_id,
+                            target: self.link_region,
+                            color: LINK_COLOR,
+                        });
+                        self.selected_link = Some(id);
+                        self.note = None;
+                    }
+                }
                 return true;
             }
             MarkTool::Text => {
@@ -227,6 +278,8 @@ impl MarkupUi {
         let Some(page) = doc.pages.get(viewer.page) else {
             return;
         };
+        self.view_rect.set(Some(view));
+        links::paint_links(painter, viewer, view, doc, self.selected_link);
         let sc = |p: Point| viewer.to_screen(view, p);
         for an in doc
             .markup
@@ -286,7 +339,16 @@ impl MarkupUi {
             }
         }
         if let (Some(a), Some(h)) = (self.first, hover) {
-            painter.line_segment([sc(a), h], Stroke::new(1.0, color(ANNOT_COLOR)));
+            if self.tool == MarkTool::Link {
+                painter.rect_stroke(
+                    Rect::from_two_pos(sc(a), h),
+                    3.0,
+                    Stroke::new(1.0, color(LINK_COLOR)),
+                    egui::StrokeKind::Middle,
+                );
+            } else {
+                painter.line_segment([sc(a), h], Stroke::new(1.0, color(ANNOT_COLOR)));
+            }
         }
 
         self.legend_rect.set(None);
@@ -349,6 +411,7 @@ impl MarkupUi {
                         (MarkTool::Rectangle, "Rectangle"),
                         (MarkTool::Cloud, "Cloud"),
                         (MarkTool::Dimension, "Dimension"),
+                        (MarkTool::Link, "Hot link"),
                     ] {
                         if ui.selectable_label(self.tool == t, name).clicked() {
                             self.tool = t;
@@ -366,6 +429,8 @@ impl MarkupUi {
                         self.selected = None;
                     }
                 }
+                ui.separator();
+                self.link_section(ui, doc, viewer);
                 ui.separator();
                 let mut legend = doc.markup.legend.visible;
                 if ui
@@ -421,6 +486,76 @@ impl MarkupUi {
                 }
             });
         self.open = open;
+    }
+}
+
+impl MarkupUi {
+    /// Hot link target picking and the selected link's actions. OST-08-036.
+    fn link_section(&mut self, ui: &mut egui::Ui, doc: &mut Doc, viewer: &mut Viewer) {
+        ui.label("Hot links (click follows with Select; Ctrl+click with any tool)");
+        let shown = match self.link_page {
+            Some(id) => links::page_name(doc, id),
+            None => "Choose target page".into(),
+        };
+        egui::ComboBox::from_id_salt("link_target")
+            .selected_text(shown)
+            .height(400.0)
+            .show_ui(ui, |ui| {
+                for p in &doc.pages {
+                    let name = links::page_name(doc, p.id);
+                    if ui
+                        .selectable_label(self.link_page == Some(p.id), name)
+                        .clicked()
+                    {
+                        self.link_page = Some(p.id);
+                        self.link_region = None;
+                    }
+                }
+            });
+        if ui
+            .button("Use current view as target")
+            .on_hover_text("Zoom to the detail you want, press this, then draw the link box on the source sheet")
+            .clicked()
+        {
+            if let (Some(p), Some(view)) = (doc.pages.get(viewer.page), self.view_rect.get()) {
+                self.link_page = Some(p.id);
+                self.link_region = Some(links::visible_region(viewer, view));
+            }
+        }
+        if self.link_page.is_some() {
+            ui.label(if self.link_region.is_some() {
+                "New links zoom to the captured region."
+            } else {
+                "New links fit the whole target page."
+            });
+        }
+        if let Some(n) = &self.note {
+            ui.colored_label(Color32::from_rgb(200, 60, 40), n);
+        }
+        if let Some(id) = self.selected_link {
+            ui.horizontal(|ui| {
+                if ui.button("Delete selected link").clicked() {
+                    doc.delete_link(id);
+                    self.selected_link = None;
+                }
+                if let Some(target) = doc
+                    .markup
+                    .links
+                    .iter()
+                    .find(|l| l.id == id)
+                    .map(|l| (l.target_page_id, l.target))
+                {
+                    if ui.button("Show target").clicked() {
+                        if let (Some(i), Some(view)) = (
+                            doc.pages.iter().position(|p| p.id == target.0),
+                            self.view_rect.get(),
+                        ) {
+                            links::show(viewer, doc, view, i, target.1);
+                        }
+                    }
+                }
+            });
+        }
     }
 }
 

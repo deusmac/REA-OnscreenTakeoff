@@ -59,12 +59,37 @@ pub struct NamedView {
     pub offset: [f32; 2],
 }
 
+/// A hot link: a box on one page that jumps to another page, optionally zoomed to a
+/// region of it. OST-08-036 to OST-08-038.
+// shortcut: a link targets a page and region directly instead of a named view
+// (OST-08-031), so deleting a view leaves links alone; point links at views when the
+// second View window (OST-08-033) arrives.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HotLink {
+    pub id: u64,
+    /// Page the box sits on.
+    pub page_id: Id,
+    /// Opposite corners of the box, in page points.
+    pub a: Point,
+    pub b: Point,
+    /// Page the link opens.
+    pub target_page_id: Id,
+    /// Region of the target page to zoom to (opposite corners, page points); `None`
+    /// fits the whole page.
+    #[serde(default)]
+    pub target: Option<[Point; 2]>,
+    pub color: [u8; 3],
+}
+
 /// Everything above, saved together as one project extra.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Markup {
     pub annotations: Vec<Annotation>,
     pub legend: Legend,
     pub views: Vec<NamedView>,
+    /// Hot links. Missing in projects saved before they existed.
+    #[serde(default)]
+    pub links: Vec<HotLink>,
 }
 
 impl Markup {
@@ -72,6 +97,27 @@ impl Markup {
     pub fn next_id(&self) -> u64 {
         self.annotations.iter().map(|a| a.id).max().unwrap_or(0) + 1
     }
+
+    /// Next unused hot link id.
+    pub fn next_link_id(&self) -> u64 {
+        self.links.iter().map(|l| l.id).max().unwrap_or(0) + 1
+    }
+}
+
+/// Whether page point `p` lies inside the link's box, grown by `tol` page points on each
+/// side. The whole box is a click target. OST-08-038.
+pub fn link_hit(link: &HotLink, p: Point, tol: f64) -> bool {
+    let (x0, x1) = (link.a.x.min(link.b.x), link.a.x.max(link.b.x));
+    let (y0, y1) = (link.a.y.min(link.b.y), link.a.y.max(link.b.y));
+    p.x >= x0 - tol && p.x <= x1 + tol && p.y >= y0 - tol && p.y <= y1 + tol
+}
+
+/// The link under `p` on page `page_id`; the one drawn last wins when boxes overlap.
+pub fn link_at(links: &[HotLink], page_id: Id, p: Point, tol: f64) -> Option<&HotLink> {
+    links
+        .iter()
+        .rev()
+        .find(|l| l.page_id == page_id && link_hit(l, p, tol))
 }
 
 fn dist(a: Point, b: Point) -> f64 {
@@ -240,5 +286,61 @@ mod tests {
         an.kind = AnnotKind::Text("x".into());
         assert!(hit(&an, pt(0.5, 0.5), 1.0));
         assert_eq!(cloud_scallops(pt(0.0, 0.0), pt(10.0, 10.0), 5.0).len(), 8);
+    }
+
+    fn link(id: u64, page_id: Id, a: Point, b: Point) -> HotLink {
+        HotLink {
+            id,
+            page_id,
+            a,
+            b,
+            target_page_id: 9,
+            target: None,
+            color: [0, 0, 255],
+        }
+    }
+
+    /// OST-08-038: the whole link box is a click target, drawn in any direction; the
+    /// last drawn link wins and links on other pages never hit.
+    #[test]
+    fn link_hit_testing() {
+        let l = link(1, 1, pt(10.0, 20.0), pt(0.0, 0.0));
+        assert!(link_hit(&l, pt(5.0, 5.0), 0.0));
+        assert!(link_hit(&l, pt(10.0, 20.0), 0.0));
+        assert!(!link_hit(&l, pt(11.0, 5.0), 0.0));
+        assert!(link_hit(&l, pt(11.0, 5.0), 1.5));
+        let links = vec![
+            l,
+            link(2, 1, pt(5.0, 5.0), pt(30.0, 30.0)),
+            link(3, 2, pt(0.0, 0.0), pt(50.0, 50.0)),
+        ];
+        assert_eq!(link_at(&links, 1, pt(6.0, 6.0), 0.0).map(|l| l.id), Some(2));
+        assert_eq!(link_at(&links, 1, pt(1.0, 1.0), 0.0).map(|l| l.id), Some(1));
+        assert_eq!(link_at(&links, 1, pt(40.0, 40.0), 0.0).map(|l| l.id), None);
+        assert_eq!(
+            link_at(&links, 2, pt(40.0, 40.0), 0.0).map(|l| l.id),
+            Some(3)
+        );
+        let mut m = Markup::default();
+        assert_eq!(m.next_link_id(), 1);
+        m.links = links;
+        assert_eq!(m.next_link_id(), 4);
+    }
+
+    /// OST-08-036: links survive a serde round trip, and markup saved before links existed
+    /// still reads, with none.
+    #[test]
+    fn links_serde_round_trip() {
+        let mut m = Markup::default();
+        let mut l = link(1, 3, pt(1.0, 2.0), pt(3.0, 4.0));
+        l.target = Some([pt(100.0, 200.0), pt(300.0, 400.0)]);
+        m.links.push(l);
+        m.links.push(link(2, 3, pt(0.0, 0.0), pt(1.0, 1.0)));
+        let json = serde_json::to_string(&m).unwrap();
+        let back: Markup = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, m);
+        let old = r#"{"annotations":[],"legend":{"visible":false,"positions":{}},"views":[]}"#;
+        let back: Markup = serde_json::from_str(old).unwrap();
+        assert!(back.links.is_empty());
     }
 }

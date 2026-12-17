@@ -144,6 +144,22 @@ impl Viewer {
         }
     }
 
+    /// The opened plan file behind project page `page`, if it opened.
+    pub fn plan_for(&self, page: usize) -> Option<&PlanFile> {
+        self.page_file
+            .get(page)
+            .copied()
+            .flatten()
+            .map(|f| &self.files[f])
+    }
+
+    /// Goes to `page` already turned `quarters`, so a jump that sets its own zoom is not
+    /// refit when the next frame applies the page's rotation.
+    pub fn go_to_turned(&mut self, page: usize, quarters: u32) {
+        self.go_to(page);
+        self.quarters = quarters % 4;
+    }
+
     pub fn go_to(&mut self, page: usize) {
         if page < self.sizes.len() && page != self.page {
             self.page = page;
