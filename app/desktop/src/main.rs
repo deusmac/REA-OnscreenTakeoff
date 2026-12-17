@@ -394,9 +394,7 @@ impl Open {
             ui.separator();
             if ui
                 .selectable_label(self.tools.tool == Tool::Zone, "Zone")
-                .on_hover_text(
-                    "Click the corners of a zone, double-click or Enter to close (convex only)",
-                )
+                .on_hover_text("Click the corners of a zone, double-click or Enter to close")
                 .clicked()
             {
                 self.tools.set(Tool::Zone);

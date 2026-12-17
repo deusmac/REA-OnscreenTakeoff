@@ -856,8 +856,8 @@ impl Doc {
     /// name, OST gives each takeoff whole to one zone (its stored `BidZoneUID`, or the outline
     /// holding all its points, as `ost_totals` already does for the plain Summary) while
     /// `rollup::zone_breakdown` splits linear and area takeoff at zone edges (OST-07-016), and
-    /// OST outlines are not checked for concave or overlapping rings, which `Zones::new`
-    /// refuses. Feeding them in would make the zone rows disagree with OST's own totals or
+    /// OST outlines are not checked for self-crossing or overlapping rings, which
+    /// `Zones::new` refuses. Feeding them in would make the zone rows disagree with OST's own totals or
     /// fail the whole breakdown, so they stay with `ost_totals`.
     pub fn zone_summary(&self) -> Result<Vec<ZoneSummaryRow>, String> {
         let job = self.job();
@@ -888,8 +888,8 @@ impl Doc {
     }
 
     /// Adds a named zone outline on page id `page`, in PDF points (OST-07-015). Returns its
-    /// id. Rejects a ring that `rea_core::zones` refuses (fewer than 3 points, zero area,
-    /// concave) or one that overlaps another zone on the page (OST-07-016, OST-07-023); the
+    /// id. Concave rings (L, U) are fine. Rejects a ring that `rea_core::zones` refuses
+    /// (fewer than 3 points, zero area, crossing itself) or one that overlaps another zone on the page (OST-07-016, OST-07-023); the
     /// error names the zone it clashes with. A blank name becomes "Zone N".
     pub fn add_zone(&mut self, page: Id, name: &str, ring: Vec<Point>) -> Result<Id, String> {
         let name = match name.trim() {
@@ -919,8 +919,8 @@ impl Doc {
                 ZoneError::Overlap(i, j) => {
                     format!("Zone not added: {} overlaps {}.", label(j), label(i))
                 }
-                ZoneError::Concave(_) => {
-                    format!("Zone not added: {name} is concave; only convex zones are supported.")
+                ZoneError::SelfIntersecting(_) => {
+                    format!("Zone not added: {name} crosses itself.")
                 }
                 ZoneError::TooFewPoints(_) => {
                     format!("Zone not added: {name} needs at least 3 points.")
@@ -1569,26 +1569,20 @@ pub mod tests {
         assert_eq!(d.typicals.zones[0].id, id);
     }
 
-    /// OST-07-016, OST-07-023: an overlapping or concave zone is refused with the reason and
-    /// nothing changes; touching zones and the same ring on another page are fine.
+    /// OST-07-016, OST-07-023: an overlapping or self-crossing zone is refused with the
+    /// reason and nothing changes; touching zones, concave zones and the same ring on another
+    /// page are fine.
     #[test]
-    fn add_zone_rejects_overlap_and_concave() {
+    fn add_zone_rejects_overlap_and_self_crossing() {
         let mut d = filled();
         d.add_zone(2, "Core", square(0.0, 0.0, 10.0)).unwrap();
         let rev = d.rev;
         let undo = d.can_undo();
         let e = d.add_zone(2, "East", square(5.0, 5.0, 10.0)).unwrap_err();
         assert!(e.contains("East overlaps Core"), "{e}");
-        let l_shape = vec![
-            pt(20.0, 0.0),
-            pt(40.0, 0.0),
-            pt(40.0, 10.0),
-            pt(30.0, 10.0),
-            pt(30.0, 20.0),
-            pt(20.0, 20.0),
-        ];
-        let e = d.add_zone(2, "L", l_shape).unwrap_err();
-        assert!(e.contains("concave"), "{e}");
+        let bow_tie = vec![pt(20.0, 0.0), pt(30.0, 10.0), pt(30.0, 0.0), pt(20.0, 20.0)];
+        let e = d.add_zone(2, "Bow", bow_tie).unwrap_err();
+        assert!(e.contains("Bow crosses itself"), "{e}");
         let e = d
             .add_zone(2, "Thin", vec![pt(50.0, 0.0), pt(60.0, 0.0)])
             .unwrap_err();
@@ -1598,7 +1592,16 @@ pub mod tests {
         assert_eq!(d.typicals.zones.len(), 1);
         d.add_zone(2, "Touching", square(10.0, 0.0, 10.0)).unwrap();
         d.add_zone(1, "Other page", square(5.0, 5.0, 10.0)).unwrap();
-        assert_eq!(d.typicals.zones.len(), 3);
+        let l_shape = vec![
+            pt(20.0, 0.0),
+            pt(40.0, 0.0),
+            pt(40.0, 10.0),
+            pt(30.0, 10.0),
+            pt(30.0, 20.0),
+            pt(20.0, 20.0),
+        ];
+        d.add_zone(2, "L", l_shape).unwrap();
+        assert_eq!(d.typicals.zones.len(), 4);
     }
 
     /// OST-07-015, OST-07-020: deleting a zone returns its takeoff to Unassigned; undo restores.
