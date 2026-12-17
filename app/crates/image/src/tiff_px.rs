@@ -1,6 +1,6 @@
 //! TIFF pixel decoding to RGBA: gray at 1, 2, 4, 8 and 16 bits (bitonal scans, CCITT
-//! Group 4 included, and one-dimensional Group 3 and modified Huffman), RGB, RGBA and palette (color-mapped) images. Plan import file types:
-//! OST-03-011, OST-03-016.
+//! Group 4, one- and two-dimensional Group 3 and modified Huffman included), RGB, RGBA and
+//! palette (color-mapped) images. Plan import file types: OST-03-011, OST-03-016.
 //!
 //! The `tiff` crate already turns WhiteIsZero into BlackIsZero while decoding, so gray
 //! samples come back with 0 as black and the top value as white whichever way the file
@@ -14,6 +14,7 @@ use tiff::decoder::{Decoder, DecodingResult};
 use tiff::tags::Tag;
 use tiff::ColorType;
 
+use crate::ccitt_2d::{self, TwoD};
 use crate::ccitt_g3::{self, Rows};
 use crate::{Error, Image};
 
@@ -28,8 +29,9 @@ pub(crate) fn decode(bytes: &[u8], index: usize) -> Result<Image, Error> {
     dec.seek_to_image(index).map_err(|_| Error::NoPage(index))?;
     let (w, h) = dec.dimensions()?;
     match dec.find_tag_unsigned::<u16>(Tag::Compression)? {
-        Some(2) => return fax_1d(&mut dec, bytes, w, h, Rows::ByteAligned),
-        Some(3) => return fax_1d(&mut dec, bytes, w, h, Rows::EndOfLine),
+        Some(2) => return fax(&mut dec, bytes, w, h, Fax::ModifiedHuffman),
+        Some(3) => return fax(&mut dec, bytes, w, h, Fax::Group3),
+        Some(4) => return fax(&mut dec, bytes, w, h, Fax::Group4),
         _ => {}
     }
     let n = w as usize * h as usize;
@@ -86,18 +88,29 @@ pub(crate) fn decode(bytes: &[u8], index: usize) -> Result<Image, Error> {
 
 /// Group3Options (T4Options) tag number.
 const TAG_T4_OPTIONS: u16 = 292;
+/// Group4Options (T6Options) tag number; bit 1 allows uncompressed mode.
+const TAG_T6_OPTIONS: u16 = 293;
+const T6_UNCOMPRESSED: u32 = 2;
+
+/// The CCITT flavor named by the Compression tag.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fax {
+    ModifiedHuffman,
+    Group3,
+    Group4,
+}
 /// FillOrder value for bits stored least significant first.
 const FILL_LSB_FIRST: u16 = 2;
 /// Largest fax page decoded, in pixels (about 4.7 m by 4.7 m at 400 dpi).
 const FAX_MAX_PIXELS: usize = 1 << 30;
 
-/// CCITT compression 2 or one-dimensional compression 3, decoded strip by strip.
-fn fax_1d(
+/// CCITT compression 2, 3 (one- or two-dimensional) or 4, decoded strip by strip.
+fn fax(
     dec: &mut Decoder<Cursor<&[u8]>>,
     bytes: &[u8],
     w: u32,
     h: u32,
-    rows: Rows,
+    kind: Fax,
 ) -> Result<Image, Error> {
     let (w, h) = (w as usize, h as usize);
     if w.checked_mul(h).is_none_or(|n| n > FAX_MAX_PIXELS) {
@@ -105,17 +118,22 @@ fn fax_1d(
             "{w} x {h} fax page is too large"
         )));
     }
-    if rows == Rows::EndOfLine {
+    let mut two_d = false;
+    if kind == Fax::Group3 {
         let opts = dec
             .find_tag_unsigned::<u32>(Tag::Unknown(TAG_T4_OPTIONS))?
             .unwrap_or(0);
-        if opts & ccitt_g3::T4_2D != 0 {
-            return Err(Error::Compression(
-                "CCITT Group 3 two-dimensional (T.4 2D)".into(),
-            ));
-        }
+        two_d = opts & ccitt_g3::T4_2D != 0;
         if opts & ccitt_g3::T4_UNCOMPRESSED != 0 {
             return Err(Error::Compression("CCITT Group 3 uncompressed mode".into()));
+        }
+    }
+    if kind == Fax::Group4 {
+        let opts = dec
+            .find_tag_unsigned::<u32>(Tag::Unknown(TAG_T6_OPTIONS))?
+            .unwrap_or(0);
+        if opts & T6_UNCOMPRESSED != 0 {
+            return Err(Error::Compression("CCITT Group 4 uncompressed mode".into()));
         }
     }
     if dec.find_tag_unsigned::<u32>(Tag::TileWidth)?.is_some() {
@@ -143,9 +161,20 @@ fn fax_1d(
             .zip(usize::try_from(len).ok())
             .and_then(|(a, l)| bytes.get(a..a.checked_add(l)?))
             .ok_or_else(|| Error::Unsupported("fax strip lies outside the file".into()))?;
-        samples.extend(ccitt_g3::decode_strip(
-            strip, w, rows_here, rows, lsb_first,
-        )?);
+        samples.extend(match (kind, two_d) {
+            (Fax::ModifiedHuffman, _) => {
+                ccitt_g3::decode_strip(strip, w, rows_here, Rows::ByteAligned, lsb_first)?
+            }
+            (Fax::Group3, false) => {
+                ccitt_g3::decode_strip(strip, w, rows_here, Rows::EndOfLine, lsb_first)?
+            }
+            (Fax::Group3, true) => {
+                ccitt_2d::decode_strip(strip, w, rows_here, TwoD::Group3, lsb_first)?
+            }
+            (Fax::Group4, _) => {
+                ccitt_2d::decode_strip(strip, w, rows_here, TwoD::Group4, lsb_first)?
+            }
+        });
     }
     if samples.len() != w * h {
         return Err(Error::Unsupported("fax TIFF is missing strips".into()));

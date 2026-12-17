@@ -12,6 +12,7 @@ use std::io::{BufReader, Read, Seek};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+mod ccitt_2d;
 mod ccitt_g3;
 pub mod deskew;
 mod tiff_px;

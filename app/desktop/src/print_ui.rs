@@ -1,9 +1,11 @@
 //! The Print dialog (File menu Print and Print to PDF): plan pages with takeoff and markup,
 //! or the quantity report. Thin glue: it picks the pages and a save path (or a temp file
 //! for the printer, see `os_print`), renders each plan image through the viewer's opened
-//! plan files, and hands the drawing to `print`.
+//! plan files, and hands the drawing to `print`. The printer list is read once per dialog
+//! opening on a worker thread so the window does not wait on PowerShell.
 
 use std::path::Path;
+use std::sync::mpsc;
 
 use eframe::egui;
 
@@ -27,6 +29,12 @@ pub struct PrintUi {
     report_by_zone: bool,
     /// Set from the doc's legend switch when the dialog opens.
     synced: bool,
+    /// Chosen printer; `None` is the default printer.
+    printer: Option<String>,
+    copies: u32,
+    /// Installed printers, or why they could not be listed; `None` until read.
+    printers: Option<Result<Vec<String>, String>>,
+    printers_rx: Option<mpsc::Receiver<Result<Vec<String>, String>>>,
 }
 
 impl Default for PrintUi {
@@ -39,6 +47,10 @@ impl Default for PrintUi {
             opts: PrintOptions::default(),
             report_by_zone: false,
             synced: false,
+            printer: None,
+            copies: 1,
+            printers: None,
+            printers_rx: None,
         }
     }
 }
@@ -63,7 +75,9 @@ impl PrintUi {
         if !self.synced {
             self.opts.legend = doc.markup.legend.visible;
             self.synced = true;
+            self.refresh_printers();
         }
+        self.poll_printers(ctx);
         let mut open = self.open;
         let mut go = false;
         let mut to_printer = false;
@@ -84,11 +98,12 @@ impl PrintUi {
                     }
                 }
                 ui.separator();
+                self.printer_controls(ui);
                 ui.horizontal(|ui| {
                     go = ui.button("Save PDF...").clicked();
                     to_printer = ui
                         .button("Print...")
-                        .on_hover_text("Default printer, through the PDF program (Windows)")
+                        .on_hover_text("Chosen printer, through the PDF program (Windows)")
                         .clicked();
                 });
             });
@@ -98,7 +113,7 @@ impl PrintUi {
             let path = crate::os_print::temp_pdf_path(&doc.project.name);
             return Some(self.write(doc, viewer, &path, report).and_then(|_| {
                 self.open = false;
-                crate::os_print::send(&path)
+                crate::os_print::send(&path, self.printer.as_deref(), self.copies)
             }));
         }
         if !go {
@@ -133,6 +148,79 @@ impl PrintUi {
         } else {
             self.print_pages(doc, viewer, path)
         }
+    }
+
+    /// Starts reading the installed printers on a worker thread.
+    fn refresh_printers(&mut self) {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::os_print::list_printers());
+        });
+        self.printers = None;
+        self.printers_rx = Some(rx);
+    }
+
+    /// Picks up the printer list once the worker has it.
+    fn poll_printers(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.printers_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(list) => {
+                // A printer that went away falls back to the default.
+                if let (Some(p), Ok(names)) = (&self.printer, &list) {
+                    if !names.contains(p) {
+                        self.printer = None;
+                    }
+                }
+                self.printers = Some(list);
+                self.printers_rx = None;
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.printers = Some(Err("Could not list printers.".into()));
+                self.printers_rx = None;
+            }
+        }
+    }
+
+    fn printer_controls(&mut self, ui: &mut egui::Ui) {
+        const DEFAULT: &str = "Default printer";
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_label("Printer")
+                .selected_text(self.printer.as_deref().unwrap_or(DEFAULT))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.printer, None, DEFAULT);
+                    if let Some(Ok(names)) = &self.printers {
+                        for name in names {
+                            ui.selectable_value(&mut self.printer, Some(name.clone()), name);
+                        }
+                    }
+                });
+            if ui
+                .add_enabled(self.printers_rx.is_none(), egui::Button::new("Refresh"))
+                .on_hover_text("Read the installed printers again")
+                .clicked()
+            {
+                self.refresh_printers();
+            }
+        });
+        match &self.printers {
+            None => {
+                ui.weak("Reading printers...");
+            }
+            Some(Err(e)) => {
+                ui.weak(e.as_str());
+            }
+            Some(Ok(_)) => {}
+        }
+        ui.horizontal(|ui| {
+            ui.label("Copies");
+            ui.add(egui::DragValue::new(&mut self.copies).range(1..=crate::os_print::MAX_COPIES));
+        });
+        self.copies = crate::os_print::clamp_copies(self.copies);
     }
 
     fn page_controls(&mut self, ui: &mut egui::Ui) {
