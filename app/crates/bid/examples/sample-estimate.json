@@ -1,0 +1,635 @@
+{
+  "name": "Sample Office Fit-out",
+  "options": {
+    "labor_on_waste": false,
+    "hours_per_day": 8.0,
+    "markup_method": "Straight"
+  },
+  "payroll": [
+    {
+      "name": "Framer",
+      "base_wage": 28.0,
+      "burdens": [
+        {
+          "Percent": 22.0
+        },
+        {
+          "Amount": 1.5
+        }
+      ]
+    },
+    {
+      "name": "Finisher",
+      "base_wage": 26.0,
+      "burdens": [
+        {
+          "Percent": 22.0
+        }
+      ]
+    }
+  ],
+  "items": [
+    {
+      "code": "STUD-358-20",
+      "description": "3-5/8 in 20 ga stud",
+      "uom": "LF",
+      "section": "09 22 16",
+      "labor_code": "FRM",
+      "waste_pct": 10.0,
+      "material": {
+        "PerUnit": {
+          "price": 0.72,
+          "per": 1.0
+        }
+      },
+      "labor": {
+        "per_hour": 110.0,
+        "crew": [
+          {
+            "class": "Framer",
+            "count": 1.0
+          }
+        ]
+      },
+      "oc_factors": null,
+      "default_height": null
+    },
+    {
+      "code": "TRK-358-20",
+      "description": "3-5/8 in 20 ga track",
+      "uom": "LF",
+      "section": "09 22 16",
+      "labor_code": "FRM",
+      "waste_pct": 5.0,
+      "material": {
+        "PerUnit": {
+          "price": 0.68,
+          "per": 1.0
+        }
+      },
+      "labor": {
+        "per_hour": 120.0,
+        "crew": [
+          {
+            "class": "Framer",
+            "count": 1.0
+          }
+        ]
+      },
+      "oc_factors": null,
+      "default_height": null
+    },
+    {
+      "code": "GWB-58X",
+      "description": "5/8 in type X gypsum board",
+      "uom": "SF",
+      "section": "09 29 00",
+      "labor_code": "HNG",
+      "waste_pct": 8.0,
+      "material": {
+        "PerUnit": {
+          "price": 585.0,
+          "per": 1000.0
+        }
+      },
+      "labor": {
+        "per_hour": 65.0,
+        "crew": [
+          {
+            "class": "Framer",
+            "count": 1.0
+          }
+        ]
+      },
+      "oc_factors": null,
+      "default_height": null
+    },
+    {
+      "code": "TF-L4",
+      "description": "Tape and finish, level 4",
+      "uom": "SF",
+      "section": "09 29 00",
+      "labor_code": "FIN",
+      "waste_pct": 0.0,
+      "material": {
+        "PerUnit": {
+          "price": 45.0,
+          "per": 1000.0
+        }
+      },
+      "labor": {
+        "per_hour": 85.0,
+        "crew": [
+          {
+            "class": "Finisher",
+            "count": 1.0
+          }
+        ]
+      },
+      "oc_factors": null,
+      "default_height": null
+    },
+    {
+      "code": "INS-358",
+      "description": "3-1/2 in sound attenuation batt",
+      "uom": "SF",
+      "section": "09 81 00",
+      "labor_code": "INS",
+      "waste_pct": 5.0,
+      "material": {
+        "PerUnit": {
+          "price": 0.48,
+          "per": 1.0
+        }
+      },
+      "labor": {
+        "per_hour": 180.0,
+        "crew": [
+          {
+            "class": "Framer",
+            "count": 1.0
+          }
+        ]
+      },
+      "oc_factors": null,
+      "default_height": null
+    },
+    {
+      "code": "CB-MTL",
+      "description": "Metal corner bead",
+      "uom": "LF",
+      "section": "09 29 00",
+      "labor_code": "FIN",
+      "waste_pct": 10.0,
+      "material": {
+        "PerUnit": {
+          "price": 0.42,
+          "per": 1.0
+        }
+      },
+      "labor": {
+        "per_hour": 40.0,
+        "crew": [
+          {
+            "class": "Finisher",
+            "count": 1.0
+          }
+        ]
+      },
+      "oc_factors": null,
+      "default_height": null
+    }
+  ],
+  "conditions": [
+    {
+      "number": 1,
+      "name": "Wall type A 10 ft",
+      "quantities": [
+        420.0,
+        0.0,
+        0.0
+      ],
+      "uoms": [
+        "LF",
+        null,
+        null
+      ],
+      "height": 10.0,
+      "lines": [
+        {
+          "item": "STUD-358-20",
+          "qty_source": "Q1",
+          "method": {
+            "Standard": {
+              "horizontal": false,
+              "continuous": false
+            }
+          },
+          "height": null,
+          "on_center": 1.3333333333333333,
+          "layers": 1.0,
+          "direct": null,
+          "pct_base": 100.0,
+          "section": null
+        },
+        {
+          "item": "TRK-358-20",
+          "qty_source": "Q1",
+          "method": {
+            "Standard": {
+              "horizontal": true,
+              "continuous": true
+            }
+          },
+          "height": null,
+          "on_center": 0.0,
+          "layers": 2.0,
+          "direct": null,
+          "pct_base": 100.0,
+          "section": null
+        },
+        {
+          "item": "GWB-58X",
+          "qty_source": "Q1",
+          "method": {
+            "Standard": {
+              "horizontal": false,
+              "continuous": true
+            }
+          },
+          "height": null,
+          "on_center": 0.0,
+          "layers": 2.0,
+          "direct": null,
+          "pct_base": 100.0,
+          "section": null
+        },
+        {
+          "item": "TF-L4",
+          "qty_source": "Q1",
+          "method": {
+            "Standard": {
+              "horizontal": false,
+              "continuous": true
+            }
+          },
+          "height": null,
+          "on_center": 0.0,
+          "layers": 2.0,
+          "direct": null,
+          "pct_base": 100.0,
+          "section": null
+        },
+        {
+          "item": "INS-358",
+          "qty_source": "Q1",
+          "method": {
+            "Standard": {
+              "horizontal": false,
+              "continuous": true
+            }
+          },
+          "height": null,
+          "on_center": 0.0,
+          "layers": 1.0,
+          "direct": null,
+          "pct_base": 100.0,
+          "section": null
+        }
+      ]
+    },
+    {
+      "number": 2,
+      "name": "Wall type B 12 ft, 24 in OC",
+      "quantities": [
+        180.0,
+        0.0,
+        0.0
+      ],
+      "uoms": [
+        "LF",
+        null,
+        null
+      ],
+      "height": 12.0,
+      "lines": [
+        {
+          "item": "STUD-358-20",
+          "qty_source": "Q1",
+          "method": {
+            "Standard": {
+              "horizontal": false,
+              "continuous": false
+            }
+          },
+          "height": null,
+          "on_center": 2.0,
+          "layers": 1.0,
+          "direct": null,
+          "pct_base": 100.0,
+          "section": null
+        },
+        {
+          "item": "TRK-358-20",
+          "qty_source": "Q1",
+          "method": {
+            "Standard": {
+              "horizontal": true,
+              "continuous": true
+            }
+          },
+          "height": null,
+          "on_center": 0.0,
+          "layers": 2.0,
+          "direct": null,
+          "pct_base": 100.0,
+          "section": null
+        },
+        {
+          "item": "GWB-58X",
+          "qty_source": "Q1",
+          "method": {
+            "Standard": {
+              "horizontal": false,
+              "continuous": true
+            }
+          },
+          "height": null,
+          "on_center": 0.0,
+          "layers": 2.0,
+          "direct": null,
+          "pct_base": 100.0,
+          "section": null
+        },
+        {
+          "item": "TF-L4",
+          "qty_source": "Q1",
+          "method": {
+            "Standard": {
+              "horizontal": false,
+              "continuous": true
+            }
+          },
+          "height": null,
+          "on_center": 0.0,
+          "layers": 2.0,
+          "direct": null,
+          "pct_base": 100.0,
+          "section": null
+        }
+      ]
+    },
+    {
+      "number": 3,
+      "name": "Outside corners",
+      "quantities": [
+        260.0,
+        0.0,
+        0.0
+      ],
+      "uoms": [
+        "LF",
+        null,
+        null
+      ],
+      "height": 0.0,
+      "lines": [
+        {
+          "item": "CB-MTL",
+          "qty_source": "Q1",
+          "method": "ConditionQty",
+          "height": null,
+          "on_center": 0.0,
+          "layers": 1.0,
+          "direct": null,
+          "pct_base": 100.0,
+          "section": null
+        }
+      ]
+    }
+  ],
+  "assemblies": [
+    {
+      "name": "Wall type A, 16 in OC, insulated",
+      "lines": [
+        {
+          "item": "STUD-358-20",
+          "qty_source": "Q1",
+          "method": {
+            "Standard": {
+              "horizontal": false,
+              "continuous": false
+            }
+          },
+          "height": null,
+          "on_center": 1.3333333333333333,
+          "layers": 1.0,
+          "direct": null,
+          "pct_base": 100.0,
+          "section": null
+        },
+        {
+          "item": "TRK-358-20",
+          "qty_source": "Q1",
+          "method": {
+            "Standard": {
+              "horizontal": true,
+              "continuous": true
+            }
+          },
+          "height": null,
+          "on_center": 0.0,
+          "layers": 2.0,
+          "direct": null,
+          "pct_base": 100.0,
+          "section": null
+        },
+        {
+          "item": "GWB-58X",
+          "qty_source": "Q1",
+          "method": {
+            "Standard": {
+              "horizontal": false,
+              "continuous": true
+            }
+          },
+          "height": null,
+          "on_center": 0.0,
+          "layers": 2.0,
+          "direct": null,
+          "pct_base": 100.0,
+          "section": null
+        },
+        {
+          "item": "TF-L4",
+          "qty_source": "Q1",
+          "method": {
+            "Standard": {
+              "horizontal": false,
+              "continuous": true
+            }
+          },
+          "height": null,
+          "on_center": 0.0,
+          "layers": 2.0,
+          "direct": null,
+          "pct_base": 100.0,
+          "section": null
+        },
+        {
+          "item": "INS-358",
+          "qty_source": "Q1",
+          "method": {
+            "Standard": {
+              "horizontal": false,
+              "continuous": true
+            }
+          },
+          "height": null,
+          "on_center": 0.0,
+          "layers": 1.0,
+          "direct": null,
+          "pct_base": 100.0,
+          "section": null
+        }
+      ]
+    }
+  ],
+  "subs": [
+    {
+      "name": "Example Acoustics Co",
+      "section": "09 51 00",
+      "amount": 8400.0,
+      "net_adjust_pct": 0.0,
+      "accepted": true
+    }
+  ],
+  "equipment": [],
+  "other": [],
+  "sections": [
+    {
+      "section": "09 22 16",
+      "indirects": [],
+      "escalation_pct": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "tax_pct": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "overhead_pct": [
+        10.0,
+        10.0,
+        10.0,
+        10.0,
+        10.0
+      ],
+      "profit_pct": [
+        8.0,
+        8.0,
+        8.0,
+        8.0,
+        8.0
+      ],
+      "per_diem_per_hour": 0.0
+    },
+    {
+      "section": "09 29 00",
+      "indirects": [],
+      "escalation_pct": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "tax_pct": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "overhead_pct": [
+        10.0,
+        10.0,
+        10.0,
+        10.0,
+        10.0
+      ],
+      "profit_pct": [
+        8.0,
+        8.0,
+        8.0,
+        8.0,
+        8.0
+      ],
+      "per_diem_per_hour": 0.0
+    },
+    {
+      "section": "09 81 00",
+      "indirects": [],
+      "escalation_pct": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "tax_pct": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "overhead_pct": [
+        10.0,
+        10.0,
+        10.0,
+        10.0,
+        10.0
+      ],
+      "profit_pct": [
+        8.0,
+        8.0,
+        8.0,
+        8.0,
+        8.0
+      ],
+      "per_diem_per_hour": 0.0
+    },
+    {
+      "section": "09 51 00",
+      "indirects": [],
+      "escalation_pct": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "tax_pct": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "overhead_pct": [
+        10.0,
+        10.0,
+        10.0,
+        10.0,
+        10.0
+      ],
+      "profit_pct": [
+        8.0,
+        8.0,
+        8.0,
+        8.0,
+        8.0
+      ],
+      "per_diem_per_hour": 0.0
+    }
+  ],
+  "additional": [
+    {
+      "description": "Performance bond",
+      "method": {
+        "Percent": {
+          "pct": 1.5,
+          "gross": false
+        }
+      },
+      "apply_to": "SellingSubtotal"
+    }
+  ]
+}
