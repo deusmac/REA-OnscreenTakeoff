@@ -243,6 +243,8 @@ struct Snapshot {
     overlays: HashMap<Id, Overlay>,
 }
 
+mod attach;
+
 pub struct Doc {
     pub project: Project,
     pub pages: Vec<Page>,
