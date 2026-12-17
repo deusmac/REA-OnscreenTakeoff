@@ -443,6 +443,9 @@ impl BidUi {
                     Tab::Items => bid_tabs::items_tab(ui, est, st),
                     Tab::Lines => bid_tabs::lines_tab(ui, est, st),
                     Tab::Markups => bid_tabs::markups_tab(ui, est, st),
+                    Tab::Alternates => bid_tabs::alternates_tab(ui, est, st),
+                    Tab::ChangeOrders => bid_tabs::change_orders_tab(ui, est, st),
+                    Tab::Proposal => bid_tabs::proposal_tab(ui, est, st),
                     Tab::Payroll | Tab::Summary => bid_tabs::payroll_tab(ui, est, st),
                 })
                 .inner;

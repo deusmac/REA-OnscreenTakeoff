@@ -6,6 +6,7 @@ use eframe::egui;
 use rea_bid::labor::{Burden, CrewMember, MAX_BURDENS};
 use rea_bid::markup::{AdditionalMethod, ApplyTo};
 use rea_bid::qty::DirectQty;
+use rea_bid::{AlternateKind, CoStatus, SovGroup};
 use rea_bid::{Category, Estimate, InsertMode, MarkupMethod, MaterialPrice, QtyMethod, QtySource};
 
 use crate::bid_edit as be;
@@ -19,15 +20,21 @@ pub enum Tab {
     Lines,
     Markups,
     Payroll,
+    Alternates,
+    ChangeOrders,
+    Proposal,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 5] = [
+    pub const ALL: [Tab; 8] = [
         Tab::Summary,
         Tab::Items,
         Tab::Lines,
         Tab::Markups,
         Tab::Payroll,
+        Tab::Alternates,
+        Tab::ChangeOrders,
+        Tab::Proposal,
     ];
 
     pub fn label(self) -> &'static str {
@@ -37,6 +44,9 @@ impl Tab {
             Tab::Lines => "Condition lines",
             Tab::Markups => "Markups",
             Tab::Payroll => "Payroll",
+            Tab::Alternates => "Alternates",
+            Tab::ChangeOrders => "Change orders",
+            Tab::Proposal => "Proposal",
         }
     }
 }
@@ -53,6 +63,9 @@ pub struct EditState {
     markup_cat: Option<Category>,
     code_buf: Option<(usize, String)>,
     class_buf: Option<(usize, String)>,
+    /// Exclusions text area, one per line; reloaded when the estimate's list differs.
+    excl_buf: Option<String>,
+    sov_group: SovGroup,
 }
 
 /// What a tab did this frame.
@@ -794,6 +807,258 @@ pub fn payroll_tab(ui: &mut egui::Ui, est: &mut Estimate, st: &mut EditState) ->
             Err(e) => out.err(e),
         },
         None => {}
+    }
+    out
+}
+
+fn red(ui: &mut egui::Ui, e: &str) {
+    ui.colored_label(egui::Color32::from_rgb(220, 60, 40), e);
+}
+
+/// Alternates: name, Add or Deduct, accepted, and the Conditions in each (QB-06-040 to
+/// QB-06-043), with each alternate's price and the project total (spec section 12).
+pub fn alternates_tab(ui: &mut egui::Ui, est: &mut Estimate, _st: &mut EditState) -> Edit {
+    let mut out = Edit::default();
+    if ui.button("Add alternate").clicked() {
+        let i = be::add_alternate(est);
+        out.ok(format!("Added {}", est.alternates[i].name));
+    }
+    let priced = rea_bid::price_with_alternates(est).map_err(|e| e.to_string());
+    let conds: Vec<(i64, String)> = est
+        .conditions
+        .iter()
+        .map(|c| (c.number, c.name.clone()))
+        .collect();
+    let mut del = None;
+    let mut assign = None;
+    for (i, a) in est.alternates.iter_mut().enumerate() {
+        ui.separator();
+        ui.horizontal(|ui| {
+            out.changed |= ui
+                .add(egui::TextEdit::singleline(&mut a.name).desired_width(160.0))
+                .changed();
+            for k in [AlternateKind::Add, AlternateKind::Deduct] {
+                out.changed |= ui.selectable_value(&mut a.kind, k, k.label()).changed();
+            }
+            out.changed |= ui.checkbox(&mut a.accepted, "Accepted").changed();
+            if let Ok(r) = &priced {
+                if let Some(p) = r.alternates.get(i) {
+                    ui.strong(crate::bid_ui::money(p.amount));
+                }
+            }
+            if ui.small_button("Delete").clicked() {
+                del = Some(i);
+            }
+        });
+        egui::CollapsingHeader::new(format!("Conditions ({})", a.conditions.len()))
+            .id_salt(("alt_conds", i))
+            .show(ui, |ui| {
+                for (n, name) in &conds {
+                    let mut on = a.conditions.contains(n);
+                    if ui.checkbox(&mut on, format!("{n}  {name}")).changed() {
+                        assign = Some((i, *n, on));
+                    }
+                }
+            });
+    }
+    if let Some((i, n, on)) = assign {
+        be::set_alternate_condition(est, i, n, on);
+        out.changed = true;
+    }
+    if let Some(i) = del {
+        match be::delete_alternate(est, i) {
+            Ok(name) => out.ok(format!("Deleted {name}")),
+            Err(e) => out.err(e),
+        }
+    }
+    ui.separator();
+    match &priced {
+        Ok(r) => {
+            ui.label(format!(
+                "Base bid {}   Project total (base plus accepted) {}",
+                crate::bid_ui::money(r.base.bid_total),
+                crate::bid_ui::money(r.project_total)
+            ));
+        }
+        Err(e) => red(ui, e),
+    }
+    out
+}
+
+/// Change orders: number, description, status and quantity changes per Condition
+/// (QB-06-040 to QB-06-043), with each amount and the running and revised contract.
+pub fn change_orders_tab(ui: &mut egui::Ui, est: &mut Estimate, _st: &mut EditState) -> Edit {
+    let mut out = Edit::default();
+    if ui.button("Add change order").clicked() {
+        let i = be::add_change_order(est);
+        out.ok(format!(
+            "Added change order {}",
+            est.change_orders[i].number
+        ));
+    }
+    let log = rea_bid::price_change_orders(est).map_err(|e| e.to_string());
+    let conds: Vec<(i64, String)> = est
+        .conditions
+        .iter()
+        .map(|c| (c.number, c.name.clone()))
+        .collect();
+    let mut del = None;
+    for (i, co) in est.change_orders.iter_mut().enumerate() {
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label("No.");
+            let mut n = co.number;
+            if ui
+                .add(egui::DragValue::new(&mut n).range(1..=9999))
+                .changed()
+            {
+                co.number = n;
+                out.changed = true;
+            }
+            out.changed |= ui
+                .add(egui::TextEdit::singleline(&mut co.description).desired_width(200.0))
+                .changed();
+            egui::ComboBox::from_id_salt(("co_status", i))
+                .selected_text(co.status.label())
+                .show_ui(ui, |ui| {
+                    for s in [CoStatus::Pending, CoStatus::Approved, CoStatus::Rejected] {
+                        out.changed |= ui.selectable_value(&mut co.status, s, s.label()).changed();
+                    }
+                });
+            if let Ok(l) = &log {
+                if let Some(p) = l.orders.iter().find(|p| p.number == co.number) {
+                    ui.strong(crate::bid_ui::money(p.amount));
+                    ui.label(format!(
+                        "contract after {}",
+                        crate::bid_ui::money(p.contract_after)
+                    ));
+                }
+            }
+            if ui.small_button("Delete").clicked() {
+                del = Some(i);
+            }
+        });
+        egui::CollapsingHeader::new(format!("Quantity changes ({})", co.deltas.len()))
+            .id_salt(("co_deltas", i))
+            .show(ui, |ui| {
+                egui::Grid::new(("co_grid", i))
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for h in ["Condition", "Q1", "Q2", "Q3"] {
+                            ui.strong(h);
+                        }
+                        ui.end_row();
+                        for (n, name) in &conds {
+                            ui.label(format!("{n}  {name}"));
+                            let mut d = be::co_delta(co, *n);
+                            let mut ch = false;
+                            for v in &mut d {
+                                ch |= num(ui, v, 1.0);
+                            }
+                            if ch {
+                                be::set_co_delta(co, *n, d);
+                                out.changed = true;
+                            }
+                            ui.end_row();
+                        }
+                    });
+            });
+    }
+    if let Some(i) = del {
+        match be::delete_change_order(est, i) {
+            Ok(n) => out.ok(format!("Deleted change order {n}")),
+            Err(e) => out.err(e),
+        }
+    }
+    ui.separator();
+    match &log {
+        Ok(l) => {
+            ui.label(format!(
+                "Original contract {}   Approved changes {}   Revised contract {}",
+                crate::bid_ui::money(l.original_contract),
+                crate::bid_ui::money(l.approved_total),
+                crate::bid_ui::money(l.revised_contract)
+            ));
+        }
+        Err(e) => red(ui, e),
+    }
+    out
+}
+
+// shortcut: the proposal preview shows the schedule of values only; the Proposal sheet's
+// inclusions text is seen in the exported workbook.
+/// Proposal: exclusions (one per line), a schedule-of-values preview by Condition or CSI
+/// section (QB-13-010 to QB-13-016), and export of the proposal workbook.
+pub fn proposal_tab(ui: &mut egui::Ui, est: &mut Estimate, st: &mut EditState) -> Edit {
+    let mut out = Edit::default();
+    if st
+        .excl_buf
+        .as_deref()
+        .is_none_or(|b| be::parse_exclusions(b) != est.exclusions)
+    {
+        st.excl_buf = Some(be::exclusions_text(&est.exclusions));
+    }
+    ui.label("Exclusions (one per line)");
+    if let Some(buf) = st.excl_buf.as_mut() {
+        if ui
+            .add(
+                egui::TextEdit::multiline(buf)
+                    .desired_rows(5)
+                    .desired_width(f32::INFINITY),
+            )
+            .changed()
+        {
+            let ex = be::parse_exclusions(buf);
+            if ex != est.exclusions {
+                est.exclusions = ex;
+                out.changed = true;
+            }
+        }
+    }
+    ui.separator();
+    ui.horizontal(|ui| {
+        ui.strong("Schedule of values");
+        ui.selectable_value(&mut st.sov_group, SovGroup::Condition, "By Condition");
+        ui.selectable_value(&mut st.sov_group, SovGroup::Section, "By section");
+    });
+    let sov = rea_bid::alternates::contract_estimate(est)
+        .and_then(|c| c.price())
+        .and_then(|p| rea_bid::schedule_of_values(&p, st.sov_group));
+    match sov {
+        Ok(lines) => {
+            egui::Grid::new("bid_sov").striped(true).show(ui, |ui| {
+                for h in ["Line", "Amount", "%"] {
+                    ui.strong(h);
+                }
+                ui.end_row();
+                for l in &lines {
+                    ui.label(&l.label);
+                    ui.label(crate::bid_ui::money(l.amount as f64));
+                    ui.label(format!("{:.1}", l.pct * 100.0));
+                    ui.end_row();
+                }
+            });
+        }
+        Err(e) => red(ui, &e.to_string()),
+    }
+    ui.separator();
+    if ui.button("Export proposal to Excel...").clicked() {
+        let path = rfd::FileDialog::new()
+            .set_title("Export proposal to Excel")
+            .add_filter("Excel workbook", &["xlsx"])
+            .set_file_name(crate::bid_ui::export_name(&format!(
+                "{} proposal",
+                est.name
+            )))
+            .save_file()
+            .map(|p| p.with_extension("xlsx"));
+        if let Some(path) = path {
+            out.msg = Some(
+                rea_bid::report::write_proposal(&path, est)
+                    .map(|()| format!("Exported proposal {}", path.display()))
+                    .map_err(|e| format!("Could not export {}: {e}", path.display())),
+            );
+        }
     }
     out
 }

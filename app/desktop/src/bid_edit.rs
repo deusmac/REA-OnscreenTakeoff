@@ -5,7 +5,8 @@
 use rea_bid::labor::PayrollClass;
 use rea_bid::markup::{AdditionalMarkup, AdditionalMethod, ApplyTo};
 use rea_bid::{
-    Estimate, InsertMode, Item, LaborSpec, Line, MaterialPrice, QtyMethod, SectionMarkup, Uom,
+    Alternate, ChangeOrder, Estimate, InsertMode, Item, LaborSpec, Line, MaterialPrice, QtyDelta,
+    QtyMethod, SectionMarkup, Uom,
 };
 
 /// Every unit an item can carry, in combo order (QB-01-036 to QB-01-039).
@@ -402,6 +403,111 @@ pub fn merge_library(target: &mut Estimate, source: &Estimate) -> MergeReport {
     r
 }
 
+// Alternates, change orders and proposal exclusions (QB-06-040 to QB-06-043, QB-13-010).
+
+/// Adds an Add alternate named `Alternate n` with the first free n. Returns its index.
+pub fn add_alternate(est: &mut Estimate) -> usize {
+    let mut n = est.alternates.len() + 1;
+    while est
+        .alternates
+        .iter()
+        .any(|a| a.name == format!("Alternate {n}"))
+    {
+        n += 1;
+    }
+    est.alternates.push(Alternate {
+        name: format!("Alternate {n}"),
+        ..Default::default()
+    });
+    est.alternates.len() - 1
+}
+
+/// Deletes an alternate; its Conditions go back to the base bid.
+pub fn delete_alternate(est: &mut Estimate, idx: usize) -> Result<String, String> {
+    if idx >= est.alternates.len() {
+        return Err("No such alternate".into());
+    }
+    Ok(est.alternates.remove(idx).name)
+}
+
+/// Puts Condition `number` in alternate `alt` (taking it out of any other alternate, since
+/// a Condition sits in one alternate at most, QB-06-040) or takes it out.
+pub fn set_alternate_condition(est: &mut Estimate, alt: usize, number: i64, on: bool) {
+    if alt >= est.alternates.len() {
+        return;
+    }
+    for (i, a) in est.alternates.iter_mut().enumerate() {
+        if i != alt || !on {
+            a.conditions.retain(|&n| n != number);
+        }
+    }
+    let a = &mut est.alternates[alt];
+    if on && !a.conditions.contains(&number) {
+        a.conditions.push(number);
+        a.conditions.sort_unstable();
+    }
+}
+
+/// Next change order number: one past the highest, or 1 (QB-06-040).
+pub fn next_co_number(est: &Estimate) -> u32 {
+    est.change_orders
+        .iter()
+        .map(|c| c.number)
+        .max()
+        .map_or(1, |n| n + 1)
+}
+
+/// Adds a pending change order with the next number. Returns its index.
+pub fn add_change_order(est: &mut Estimate) -> usize {
+    let number = next_co_number(est);
+    est.change_orders.push(ChangeOrder {
+        number,
+        description: format!("Change order {number}"),
+        ..Default::default()
+    });
+    est.change_orders.len() - 1
+}
+
+pub fn delete_change_order(est: &mut Estimate, idx: usize) -> Result<u32, String> {
+    if idx >= est.change_orders.len() {
+        return Err("No such change order".into());
+    }
+    Ok(est.change_orders.remove(idx).number)
+}
+
+/// The three quantity changes a change order makes on Condition `number` (zeros if none).
+pub fn co_delta(co: &ChangeOrder, number: i64) -> [f64; 3] {
+    co.deltas
+        .iter()
+        .find(|d| d.condition == number)
+        .map_or([0.0; 3], |d| d.delta)
+}
+
+/// Sets a change order's quantity changes on one Condition; all zeros drops the row.
+pub fn set_co_delta(co: &mut ChangeOrder, number: i64, delta: [f64; 3]) {
+    co.deltas.retain(|d| d.condition != number);
+    if delta.iter().any(|v| *v != 0.0) {
+        co.deltas.push(QtyDelta {
+            condition: number,
+            delta,
+        });
+        co.deltas.sort_by_key(|d| d.condition);
+    }
+}
+
+/// Exclusions from a text area: one per line, trimmed, blank lines dropped.
+pub fn parse_exclusions(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(String::from)
+        .collect()
+}
+
+pub fn exclusions_text(ex: &[String]) -> String {
+    ex.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -647,5 +753,80 @@ mod tests {
         set_labor(&mut e, 0, true);
         assert_eq!(e.items[0].labor.as_ref().unwrap().crew[0].class, "Framer");
         assert!(e.price().is_ok());
+    }
+    /// QB-06-040: a Condition sits in one alternate; assigning it moves it.
+    #[test]
+    fn assigning_condition_moves_it_between_alternates() {
+        let mut e = tiny();
+        let a = add_alternate(&mut e);
+        let b = add_alternate(&mut e);
+        assert_eq!(e.alternates[b].name, "Alternate 2");
+        set_alternate_condition(&mut e, a, 1, true);
+        assert_eq!(e.alternates[a].conditions, vec![1]);
+        set_alternate_condition(&mut e, b, 1, true);
+        assert!(e.alternates[a].conditions.is_empty());
+        assert_eq!(e.alternates[b].conditions, vec![1]);
+        set_alternate_condition(&mut e, b, 1, false);
+        assert!(e.alternates.iter().all(|x| x.conditions.is_empty()));
+        assert!(rea_bid::price_with_alternates(&e).is_ok());
+    }
+
+    #[test]
+    fn deleting_alternate_returns_scope_to_base() {
+        let mut e = tiny();
+        e.conditions[0].quantities = [100.0, 0.0, 0.0];
+        let base_all = e.price().unwrap().bid_total;
+        let a = add_alternate(&mut e);
+        set_alternate_condition(&mut e, a, 1, true);
+        let r = rea_bid::price_with_alternates(&e).unwrap();
+        close(r.base.bid_total, 0.0);
+        close(r.alternates[0].amount, base_all);
+        assert_eq!(delete_alternate(&mut e, a).unwrap(), "Alternate 1");
+        assert!(delete_alternate(&mut e, 0).is_err());
+        close(
+            rea_bid::price_with_alternates(&e).unwrap().project_total,
+            base_all,
+        );
+        // A deleted name is reused by the next add.
+        add_alternate(&mut e);
+        assert_eq!(e.alternates[0].name, "Alternate 1");
+    }
+
+    #[test]
+    fn next_co_number_follows_highest() {
+        let mut e = tiny();
+        assert_eq!(next_co_number(&e), 1);
+        add_change_order(&mut e);
+        add_change_order(&mut e);
+        e.change_orders[0].number = 7;
+        assert_eq!(next_co_number(&e), 8);
+        assert_eq!(delete_change_order(&mut e, 0).unwrap(), 7);
+        assert_eq!(next_co_number(&e), 3);
+        assert!(delete_change_order(&mut e, 5).is_err());
+    }
+
+    #[test]
+    fn co_deltas_set_and_clear() {
+        let mut e = tiny();
+        let i = add_change_order(&mut e);
+        set_co_delta(&mut e.change_orders[i], 1, [10.0, 0.0, 0.0]);
+        assert_eq!(co_delta(&e.change_orders[i], 1), [10.0, 0.0, 0.0]);
+        e.change_orders[i].status = rea_bid::CoStatus::Approved;
+        let log = rea_bid::price_change_orders(&e).unwrap();
+        assert!(log.orders[0].amount > 0.0);
+        close(
+            log.revised_contract,
+            log.original_contract + log.orders[0].amount,
+        );
+        set_co_delta(&mut e.change_orders[i], 1, [0.0; 3]);
+        assert!(e.change_orders[i].deltas.is_empty());
+    }
+
+    #[test]
+    fn exclusions_parse_one_per_line() {
+        let ex = parse_exclusions("  Fire caulking \n\n\tPermits\r\n");
+        assert_eq!(ex, vec!["Fire caulking".to_string(), "Permits".to_string()]);
+        assert_eq!(parse_exclusions(&exclusions_text(&ex)), ex);
+        assert!(parse_exclusions(" \n ").is_empty());
     }
 }
