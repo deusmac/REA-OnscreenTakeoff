@@ -4,6 +4,7 @@
 
 pub mod area;
 pub mod count;
+pub mod edit;
 pub mod estimate_tab;
 pub mod linear;
 pub mod model;
