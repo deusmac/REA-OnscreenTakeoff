@@ -9,6 +9,9 @@ use rea_core::model::{ConditionStyle, Geometry, Id, Point, Takeoff};
 
 use super::Doc;
 
+// shortcut: the toolbar and key hooks that call these land with the next tools.rs pass;
+// until then only tests call them.
+#[cfg_attr(not(test), allow(dead_code))]
 fn style_of(g: &Geometry) -> ConditionStyle {
     match g {
         Geometry::Polyline(_) => ConditionStyle::Linear,
@@ -17,6 +20,7 @@ fn style_of(g: &Geometry) -> ConditionStyle {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 impl Doc {
     /// Attaches `condition` to the takeoff `parent` in one undo step. A count lands at the
     /// middle of the parent's first segment, or the vertex center of an area, and must fit
