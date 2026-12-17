@@ -10,6 +10,7 @@ pub mod linear;
 pub mod model;
 pub mod ost_totals;
 pub mod revisions;
+pub mod rollup;
 pub mod scale;
 pub mod snap;
 pub mod summary;

@@ -140,7 +140,7 @@ impl OstTakeoff {
     }
 
     /// The points that place the takeoff on the page, for the zone test.
-    fn placed_points(&self, kind: i64) -> Vec<Point> {
+    pub(crate) fn placed_points(&self, kind: i64) -> Vec<Point> {
         let v = &self.position;
         match kind {
             LINEAR => ost_segment(v).map_or(vec![], |(a, b, _)| vec![a, b]),

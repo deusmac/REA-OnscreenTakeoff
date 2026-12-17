@@ -188,3 +188,31 @@ pub struct BidArea {
     pub parent_id: Option<Id>,
     pub order: i64,
 }
+
+/// A named zone outline on one page, in PDF points like takeoff geometry (OST-07-015).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PageZone {
+    pub id: Id,
+    pub name: String,
+    pub page_id: Id,
+    pub ring: Vec<Point>,
+    /// "Count quantities as negative values" (OST-07-018).
+    #[serde(default)]
+    pub negative: bool,
+}
+
+/// Page repeats and zones of a project. Saved beside the project tables; a project saved
+/// before this existed loads with the default (no repeats, no zones).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TypicalSetup {
+    /// Repeats of a typical page (OST-10-051). Absent, 0 or 1 counts the page once.
+    pub page_repeats: std::collections::BTreeMap<Id, u32>,
+    pub zones: Vec<PageZone>,
+}
+
+impl TypicalSetup {
+    pub fn is_empty(&self) -> bool {
+        self.page_repeats.values().all(|&n| n <= 1) && self.zones.is_empty()
+    }
+}
