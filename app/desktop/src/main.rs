@@ -766,11 +766,28 @@ impl eframe::App for App {
                                 escape: i.key_pressed(egui::Key::Escape),
                                 backspace: i.key_pressed(egui::Key::Backspace),
                                 delete: i.key_pressed(egui::Key::Delete),
+                                arrows: (
+                                    i8::from(i.key_pressed(egui::Key::ArrowRight))
+                                        - i8::from(i.key_pressed(egui::Key::ArrowLeft)),
+                                    i8::from(i.key_pressed(egui::Key::ArrowDown))
+                                        - i8::from(i.key_pressed(egui::Key::ArrowUp)),
+                                ),
+                                // Ctrl+C and Ctrl+V reach egui as copy and paste events,
+                                // not key presses.
+                                copy: i.events.iter().any(|e| matches!(e, egui::Event::Copy)),
+                                paste: i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))),
+                                rotate: i.modifiers.command && i.key_pressed(egui::Key::R),
                             },
                             none && i.key_pressed(egui::Key::V),
                         )
                     });
                     keys = k;
+                    if keys.copy {
+                        // shortcut: egui only sends a paste event when the system
+                        // clipboard holds text, so a copy puts a marker there. Upgrade if
+                        // takeoff should go to the system clipboard for other programs.
+                        ctx.copy_text("REA takeoff".into());
+                    }
                     if pg_up {
                         o.go_to(o.viewer.page.saturating_sub(1));
                     }
@@ -856,6 +873,7 @@ impl eframe::App for App {
                 tools::paint_zones(&painter, &o.viewer, view, &o.doc);
                 o.viewer
                     .paint_takeoffs(&painter, view, &o.doc, o.tools.selected);
+                o.tools.paint_selection(&painter, &o.viewer, view, &o.doc);
                 o.tools.paint(&painter, &o.viewer, view, &o.doc, hover);
             });
         if let Some(e) = failed {
@@ -870,6 +888,7 @@ impl eframe::App for App {
             o.calibration_dialog(&ctx);
             o.summary_ui.zone_dialog(&ctx, &mut o.doc, &mut o.tools);
             let page = o.viewer.page;
+            o.tools.rotate_dialog(&ctx, &mut o.doc, page);
             o.revs.window(&ctx, &o.doc, page);
         }
         self.unsaved_prompt(&ctx);

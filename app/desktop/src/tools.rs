@@ -3,7 +3,7 @@
 //! the right and middle buttons and the wheel.
 
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
-use rea_core::model::{ConditionStyle, Geometry, Id, Point};
+use rea_core::model::{ConditionStyle, Geometry, Id, Point, Takeoff};
 use rea_core::snap::{snap_point, DEFAULT_SHIFT_SNAP_DEGREES, DEFAULT_SNAP_DEGREES};
 use rea_core::units::format_feet_inches;
 
@@ -13,6 +13,17 @@ use crate::viewer::Viewer;
 
 /// Screen pixels within which a click hits a line, a point or a vertex.
 const HIT_PX: f64 = 6.0;
+
+/// Arrow-key nudge in screen pixels, and with Shift held (OST-09-025 to OST-09-034).
+// shortcut: the spec gives no nudge distance; one screen pixel (ten with Shift) is a
+// guess. Upgrade when the OST step is measured.
+const NUDGE_PX: f64 = 1.0;
+const NUDGE_SHIFT_PX: f64 = 10.0;
+
+/// Down-right step per repeated paste, in screen pixels (OST-09-025 to OST-09-034).
+// shortcut: step size not in the spec; 20 screen pixels per paste. No "intelligent
+// paste" yet.
+const PASTE_STEP_PX: f64 = 20.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
@@ -32,13 +43,32 @@ pub struct Keys {
     pub escape: bool,
     pub backspace: bool,
     pub delete: bool,
+    /// Arrow key direction this frame as (x, y) steps of -1, 0 or 1.
+    pub arrows: (i8, i8),
+    /// Ctrl+C, Ctrl+V and Ctrl+R this frame.
+    pub copy: bool,
+    pub paste: bool,
+    pub rotate: bool,
 }
 
 pub struct Tools {
     pub tool: Tool,
     /// Points of the shape being drawn, or the calibration points.
     pub points: Vec<Point>,
+    /// The selected takeoff whose vertex handles show (the last one clicked).
     pub selected: Option<Id>,
+    /// Every selected takeoff (OST-09-001 to OST-09-003); holds `selected` too.
+    pub selection: Vec<Id>,
+    /// Rope (box) select corners in page points while dragging in empty space.
+    pub rope: Option<(Point, Point)>,
+    /// Last pointer position of a selection move drag.
+    moving: Option<Point>,
+    /// Copied takeoff, the copied page's scale (real units per point) and pastes so far.
+    clipboard: Vec<Takeoff>,
+    clip_scale: f64,
+    pastes: u32,
+    /// Angle typed in the rotate dialog while it is open (OST-09-035).
+    pub rotate_text: Option<String>,
     /// Takeoff and vertex being dragged.
     drag: Option<(Id, usize)>,
     /// Shown in the status bar until the next action.
@@ -64,6 +94,13 @@ impl Default for Tools {
             tool: Tool::Select,
             points: Vec::new(),
             selected: None,
+            selection: Vec::new(),
+            rope: None,
+            moving: None,
+            clipboard: Vec::new(),
+            clip_scale: 0.0,
+            pastes: 0,
+            rotate_text: None,
             drag: None,
             message: None,
             calibrated: None,
@@ -126,7 +163,160 @@ impl Tools {
         self.points.clear();
         self.drag = None;
         if tool != Tool::Select {
-            self.selected = None;
+            self.clear_selection();
+        }
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selected = None;
+        self.selection.clear();
+        self.rope = None;
+        self.moving = None;
+    }
+
+    /// Selected takeoff ids on `page` (the primary one included).
+    pub fn selected_ids(&self, doc: &Doc, page: usize) -> Vec<Id> {
+        let page_id = doc.pages.get(page).map(|p| p.id);
+        let mut ids: Vec<Id> = self.selection.clone();
+        ids.extend(self.selected.filter(|id| !ids.contains(id)));
+        ids.retain(|id| {
+            doc.takeoffs
+                .iter()
+                .any(|t| t.id == *id && Some(t.page_id) == page_id)
+        });
+        ids
+    }
+
+    /// Click select (OST-09-001): plain click selects one; Ctrl or Shift click adds or
+    /// toggles.
+    fn click_select(&mut self, picked: Option<Id>, add: bool) {
+        if !add {
+            self.selection = picked.into_iter().collect();
+            self.selected = picked;
+            return;
+        }
+        let Some(id) = picked else {
+            return;
+        };
+        if let Some(i) = self.selection.iter().position(|x| *x == id) {
+            self.selection.remove(i);
+            if self.selected == Some(id) {
+                self.selected = self.selection.last().copied();
+            }
+        } else {
+            self.selection.push(id);
+            self.selected = Some(id);
+        }
+    }
+
+    /// Ctrl+C: copy the selection on `page` (OST-09-025).
+    fn copy(&mut self, doc: &Doc, page: usize) {
+        let ids = self.selected_ids(doc, page);
+        let scale = doc.pages.get(page).and_then(|p| p.scale.as_ref());
+        match scale {
+            Some(s) if !ids.is_empty() => {
+                self.clipboard = doc
+                    .takeoffs
+                    .iter()
+                    .filter(|t| ids.contains(&t.id))
+                    .cloned()
+                    .collect();
+                self.clip_scale = s.real_per_page_unit;
+                self.pastes = 0;
+                self.message = Some(format!("Copied {} takeoff.", ids.len()));
+            }
+            Some(_) => self.message = Some("Select takeoff to copy first.".into()),
+            None => self.message = Some("This page has no scale; nothing to copy.".into()),
+        }
+    }
+
+    /// Ctrl+V: paste the copied takeoff onto `page`, stepping down-right on each repeat
+    /// (OST-09-025 to OST-09-034); the pasted copies become the selection.
+    fn paste(&mut self, doc: &mut Doc, page: usize, zoom: f64) {
+        let step = PASTE_STEP_PX / zoom * f64::from(self.pastes + 1);
+        match doc.paste_takeoffs(page, &self.clipboard, self.clip_scale, step, step) {
+            Ok(ids) => {
+                self.pastes += 1;
+                self.selected = ids.last().copied();
+                self.message = Some(format!("Pasted {} takeoff.", ids.len()));
+                self.selection = ids;
+            }
+            Err(e) => self.message = Some(e),
+        }
+    }
+
+    /// Rotate dialog opened by Ctrl+R (OST-09-035): type an angle in degrees.
+    pub fn rotate_dialog(&mut self, ctx: &egui::Context, doc: &mut Doc, page: usize) {
+        let Some(text) = self.rotate_text.as_mut() else {
+            return;
+        };
+        let (mut ok, mut cancel) = (false, false);
+        egui::Window::new("Rotate selection")
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label("Angle in degrees (positive turns clockwise on screen):");
+                let r = ui.text_edit_singleline(text);
+                r.request_focus();
+                ok = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                ui.horizontal(|ui| {
+                    ok |= ui.button("Rotate").clicked();
+                    cancel = ui.button("Cancel").clicked()
+                        || ui.input(|i| i.key_pressed(egui::Key::Escape));
+                });
+            });
+        if cancel {
+            self.rotate_text = None;
+        } else if ok {
+            match text.trim().parse::<f64>() {
+                Ok(deg) => {
+                    let ids = self.selected_ids(doc, page);
+                    match doc.rotate_takeoffs(&ids, deg) {
+                        Ok(()) => self.message = None,
+                        Err(e) => self.message = Some(e),
+                    }
+                    self.rotate_text = None;
+                }
+                Err(_) => self.message = Some("Type the angle as a number of degrees.".into()),
+            }
+        }
+    }
+
+    /// Highlights every selected takeoff besides the primary one (painted by the viewer)
+    /// and the rope box being dragged.
+    pub fn paint_selection(&self, painter: &egui::Painter, viewer: &Viewer, view: Rect, doc: &Doc) {
+        let pos = |p: &Point| viewer.to_screen(view, *p);
+        let stroke = Stroke::new(4.0, Color32::from_rgba_unmultiplied(0, 160, 255, 160));
+        for id in self.selected_ids(doc, viewer.page) {
+            if Some(id) == self.selected {
+                continue;
+            }
+            let Some(t) = doc.takeoffs.iter().find(|t| t.id == id) else {
+                continue;
+            };
+            match &t.geometry {
+                Geometry::Polyline(v) => {
+                    painter.line(v.iter().map(pos).collect(), stroke);
+                }
+                Geometry::Polygon { outer, .. } => {
+                    let mut ring: Vec<Pos2> = outer.iter().map(pos).collect();
+                    ring.extend(ring.first().copied());
+                    painter.line(ring, stroke);
+                }
+                Geometry::Point(p) => {
+                    painter.circle_stroke(pos(p), 7.0, stroke);
+                }
+            }
+        }
+        if let Some((a, b)) = self.rope {
+            let r = Rect::from_two_pos(pos(&a), pos(&b));
+            painter.rect_filled(r, 0.0, Color32::from_rgba_unmultiplied(0, 120, 255, 30));
+            painter.rect_stroke(
+                r,
+                0.0,
+                Stroke::new(1.0, Color32::from_rgb(0, 120, 255)),
+                egui::StrokeKind::Inside,
+            );
         }
     }
 
@@ -134,7 +324,7 @@ impl Tools {
     pub fn reset(&mut self) {
         self.points.clear();
         self.drag = None;
-        self.selected = None;
+        self.clear_selection();
     }
 
     /// The style being drawn, if the draw tool is armed with a live condition.
@@ -309,6 +499,20 @@ impl Tools {
             }
             Tool::Select => {
                 let page_id = doc.pages.get(page).map(|p| p.id);
+                let (alt, add) = resp
+                    .ctx
+                    .input(|i| (i.modifiers.alt, i.modifiers.command || i.modifiers.shift));
+                let on_page = |doc: &Doc, p: Point, only: Option<&[Id]>| {
+                    geom::pick(
+                        doc.takeoffs
+                            .iter()
+                            .filter(|t| Some(t.page_id) == page_id)
+                            .filter(|t| only.is_none_or(|o| o.contains(&t.id)))
+                            .map(|t| (t.id, &t.geometry)),
+                        p,
+                        tol,
+                    )
+                };
                 if resp.drag_started_by(egui::PointerButton::Primary) {
                     let origin = resp.ctx.input(|i| i.pointer.press_origin()).map(at);
                     let hit = origin.and_then(|o| {
@@ -318,6 +522,19 @@ impl Tools {
                     if let Some(h) = hit {
                         doc.checkpoint();
                         self.drag = Some(h);
+                    } else if let Some(o) = origin {
+                        let chosen = self.selected_ids(doc, page);
+                        if on_page(doc, o, Some(&chosen)).is_some() {
+                            // Drag on the selection moves it all, one undo step.
+                            doc.checkpoint();
+                            self.moving = Some(o);
+                        } else if let Some(id) = on_page(doc, o, None) {
+                            self.click_select(Some(id), false);
+                            doc.checkpoint();
+                            self.moving = Some(o);
+                        } else {
+                            self.rope = Some((o, o));
+                        }
                     }
                 }
                 if let Some((id, i)) = self.drag {
@@ -331,33 +548,94 @@ impl Tools {
                         self.drag = None;
                     }
                 }
+                if let Some(last) = self.moving {
+                    if let Some(p) = resp.interact_pointer_pos().map(at) {
+                        let ids = self.selected_ids(doc, page);
+                        if let Err(e) = doc.drag_takeoffs(&ids, p.x - last.x, p.y - last.y) {
+                            self.message = Some(e);
+                        }
+                        self.moving = Some(p);
+                    }
+                    if resp.drag_stopped() {
+                        self.moving = None;
+                    }
+                }
+                if let Some((a, _)) = self.rope {
+                    if let Some(p) = resp.interact_pointer_pos().map(at) {
+                        self.rope = Some((a, p));
+                    }
+                    if resp.drag_stopped() {
+                        // Rope select, "touching" by default; Alt held for "inclusive"
+                        // (OST-09-001 to OST-09-003).
+                        // shortcut: Alt picks the mode instead of an option setting;
+                        // upgrade when the program options window is built.
+                        let (a, b) = self.rope.take().unwrap_or((a, a));
+                        let inside: Vec<Id> = doc
+                            .takeoffs
+                            .iter()
+                            .filter(|t| Some(t.page_id) == page_id)
+                            .filter(|t| rea_core::edit::in_box(&t.geometry, a, b, !alt))
+                            .map(|t| t.id)
+                            .collect();
+                        if !add {
+                            self.selection.clear();
+                        }
+                        for id in inside {
+                            if !self.selection.contains(&id) {
+                                self.selection.push(id);
+                            }
+                        }
+                        self.selected = self.selection.last().copied();
+                    }
+                }
                 // Alt+click on the selected linear splits it there (OST-09-015).
                 // shortcut: modifier click instead of a split tool or context menu; upgrade
                 // when the Edit toolbar lands.
-                let alt = resp.ctx.input(|i| i.modifiers.alt);
                 let split_at = click.filter(|_| alt && self.selected.is_some());
                 if let (Some(p), Some(id)) = (split_at, self.selected) {
                     match doc.split_takeoff(id, p, tol) {
-                        Ok(_) => self.message = None,
+                        Ok(new) => {
+                            self.message = None;
+                            self.selection.push(new);
+                        }
                         Err(e) => self.message = Some(e),
                     }
                 } else if let Some(p) = click {
-                    self.selected = geom::pick(
-                        doc.takeoffs
-                            .iter()
-                            .filter(|t| Some(t.page_id) == page_id)
-                            .map(|t| (t.id, &t.geometry)),
-                        p,
-                        tol,
-                    );
+                    self.click_select(on_page(doc, p, None), add);
                 }
                 if keys.delete {
-                    if let Some(id) = self.selected.take() {
-                        doc.delete_takeoff(id);
+                    let ids = self.selected_ids(doc, page);
+                    doc.delete_takeoffs(&ids);
+                    self.clear_selection();
+                }
+                if keys.arrows != (0, 0) {
+                    let ids = self.selected_ids(doc, page);
+                    let px = if self.shift { NUDGE_SHIFT_PX } else { NUDGE_PX };
+                    let step = px / viewer.zoom as f64;
+                    let (x, y) = keys.arrows;
+                    if !ids.is_empty() {
+                        if let Err(e) =
+                            doc.move_takeoffs(&ids, f64::from(x) * step, f64::from(y) * step)
+                        {
+                            self.message = Some(e);
+                        }
+                    }
+                }
+                if keys.copy {
+                    self.copy(doc, page);
+                }
+                if keys.paste {
+                    self.paste(doc, page, viewer.zoom as f64);
+                }
+                if keys.rotate {
+                    if self.selected_ids(doc, page).is_empty() {
+                        self.message = Some("Select takeoff to rotate first.".into());
+                    } else {
+                        self.rotate_text = Some(String::new());
                     }
                 }
                 if keys.escape {
-                    self.selected = None;
+                    self.clear_selection();
                 }
             }
         }

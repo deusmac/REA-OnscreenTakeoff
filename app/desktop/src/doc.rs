@@ -418,11 +418,141 @@ impl Doc {
         Ok(id)
     }
 
-    pub fn delete_takeoff(&mut self, id: Id) {
-        if self.takeoffs.iter().any(|t| t.id == id) {
+    /// Delete every listed takeoff in one undo step (OST-09-001 multi-select, OST-09-005).
+    /// Returns how many went.
+    pub fn delete_takeoffs(&mut self, ids: &[Id]) -> usize {
+        let n = self.takeoffs.iter().filter(|t| ids.contains(&t.id)).count();
+        if n > 0 {
             self.checkpoint();
-            self.takeoffs.retain(|t| t.id != id);
+            self.takeoffs.retain(|t| !ids.contains(&t.id));
         }
+        n
+    }
+
+    /// Move the listed takeoffs by (`dx`, `dy`) page points in one undo step (OST-09-025
+    /// to OST-09-034: arrow keys nudge).
+    pub fn move_takeoffs(&mut self, ids: &[Id], dx: f64, dy: f64) -> Result<(), String> {
+        let moved = self.translated(ids, dx, dy)?;
+        if !moved.is_empty() {
+            self.checkpoint();
+            self.put_geometry(moved);
+        }
+        Ok(())
+    }
+
+    /// Like [`Doc::move_takeoffs`] without a checkpoint, for a mouse drag in progress: the
+    /// caller checkpoints once when the drag starts, so the drag is one undo step.
+    pub fn drag_takeoffs(&mut self, ids: &[Id], dx: f64, dy: f64) -> Result<(), String> {
+        let moved = self.translated(ids, dx, dy)?;
+        if !moved.is_empty() {
+            self.put_geometry(moved);
+            self.touch();
+        }
+        Ok(())
+    }
+
+    fn translated(&self, ids: &[Id], dx: f64, dy: f64) -> Result<Vec<(Id, Geometry)>, String> {
+        self.takeoffs
+            .iter()
+            .filter(|t| ids.contains(&t.id))
+            .map(|t| {
+                rea_core::edit::translate(&t.geometry, dx, dy)
+                    .map(|g| (t.id, g))
+                    .map_err(|e| format!("Cannot move: {e}."))
+            })
+            .collect()
+    }
+
+    fn put_geometry(&mut self, shapes: Vec<(Id, Geometry)>) {
+        for (id, g) in shapes {
+            if let Some(t) = self.takeoff_mut(id) {
+                t.geometry = g;
+            }
+        }
+    }
+
+    /// Rotate the listed takeoffs by `degrees` about the middle of the box around them all
+    /// (OST-09-035), one undo step. Blocked when any vertex would leave its page
+    /// (OST-04-037).
+    // shortcut: no snap angle; the user types the angle. Spin each about its own center
+    // (OST-09-036) is not built yet.
+    pub fn rotate_takeoffs(&mut self, ids: &[Id], degrees: f64) -> Result<(), String> {
+        let chosen: Vec<&Takeoff> = self
+            .takeoffs
+            .iter()
+            .filter(|t| ids.contains(&t.id))
+            .collect();
+        let center = rea_core::edit::center(chosen.iter().map(|t| &t.geometry))
+            .ok_or("Select takeoff to rotate first.")?;
+        let mut turned = Vec::new();
+        for t in &chosen {
+            let g = rea_core::edit::rotate(&t.geometry, center, degrees)
+                .map_err(|e| format!("Cannot rotate: {e}."))?;
+            let page = self.pages.iter().find(|p| p.id == t.page_id);
+            let fits = match (page, rea_core::edit::bounds([&g])) {
+                (Some(p), Some((lo, hi))) => {
+                    lo.x >= 0.0 && lo.y >= 0.0 && hi.x <= p.width && hi.y <= p.height
+                }
+                _ => true,
+            };
+            if !fits {
+                return Err("Cannot rotate: the result would leave the page.".into());
+            }
+            turned.push((t.id, g));
+        }
+        self.checkpoint();
+        self.put_geometry(turned);
+        Ok(())
+    }
+
+    /// Paste copies of `items` onto `page`, each moved by (`dx`, `dy`), keeping their
+    /// conditions, bid area and sign (OST-09-025 to OST-09-034). One undo step; returns
+    /// the new ids. Refused on an unscaled page, or when `scale` (the copied page's
+    /// scale, real units per page point) differs from the target page's, because the
+    /// pasted quantities would change.
+    // shortcut: same-bid paste only, so conditions always exist; cross-bid paste that
+    // creates missing conditions (OST-09-025) waits for multi-bid projects.
+    pub fn paste_takeoffs(
+        &mut self,
+        page: usize,
+        items: &[Takeoff],
+        scale: f64,
+        dx: f64,
+        dy: f64,
+    ) -> Result<Vec<Id>, String> {
+        self.can_draw(page)?;
+        let target = &self.pages[page];
+        let page_id = target.id;
+        let here = target.scale.as_ref().map_or(0.0, |s| s.real_per_page_unit);
+        if (here - scale).abs() > scale.abs() * 1e-6 {
+            return Err("Cannot paste: this page's scale differs from the copied page's.".into());
+        }
+        if items.is_empty() {
+            return Err("Nothing copied yet. Select takeoff and press Ctrl+C.".into());
+        }
+        let mut copies = Vec::new();
+        let mut id = self.next_id();
+        for t in items {
+            if self.condition(t.condition_id).is_none() {
+                continue;
+            }
+            let geometry = rea_core::edit::translate(&t.geometry, dx, dy)
+                .map_err(|e| format!("Cannot paste: {e}."))?;
+            copies.push(Takeoff {
+                id,
+                page_id,
+                geometry,
+                ..t.clone()
+            });
+            id += 1;
+        }
+        if copies.is_empty() {
+            return Err("Cannot paste: the copied takeoff's conditions were deleted.".into());
+        }
+        let ids = copies.iter().map(|t| t.id).collect();
+        self.checkpoint();
+        self.takeoffs.extend(copies);
+        Ok(ids)
     }
 
     /// Split a linear takeoff at the point on it nearest to `at` (OST-09-015). The first
@@ -1095,6 +1225,100 @@ pub mod tests {
         assert!((q(&rows, 2, 0) - 2.0).abs() < 1e-9);
     }
 
+    fn ids(d: &Doc) -> Vec<Id> {
+        d.takeoffs.iter().map(|t| t.id).collect()
+    }
+
+    fn quarter(d: &Doc) -> f64 {
+        d.pages[0].scale.as_ref().unwrap().real_per_page_unit
+    }
+
+    // OST-09-001, OST-09-005
+    #[test]
+    fn multi_delete_is_one_undo_step() {
+        let mut d = filled();
+        let all = ids(&d);
+        assert_eq!(d.delete_takeoffs(&all[..3]), 3);
+        assert_eq!(d.takeoffs.len(), 1);
+        assert!(d.undo());
+        assert_eq!(ids(&d), all);
+        assert_eq!(d.delete_takeoffs(&[9999]), 0);
+    }
+
+    // OST-09-025, OST-09-005
+    #[test]
+    fn move_and_drag_undo_in_one_step() {
+        let mut d = filled();
+        let all = ids(&d);
+        let before = d.takeoffs.clone();
+        d.move_takeoffs(&all, 5.0, -2.0).unwrap();
+        assert_eq!(d.takeoffs[3].geometry, Geometry::Point(pt(25.0, 8.0)));
+        assert!(d.undo());
+        assert_eq!(d.takeoffs, before);
+        // A drag: one checkpoint when it starts, many live steps.
+        d.checkpoint();
+        for _ in 0..4 {
+            d.drag_takeoffs(&all[3..], 1.0, 1.0).unwrap();
+        }
+        assert_eq!(d.takeoffs[3].geometry, Geometry::Point(pt(24.0, 14.0)));
+        assert!(d.undo());
+        assert_eq!(d.takeoffs, before);
+        assert!(d.move_takeoffs(&all, f64::NAN, 0.0).is_err());
+    }
+
+    // OST-09-025
+    #[test]
+    fn paste_makes_new_ids_with_same_conditions() {
+        let mut d = filled();
+        let src: Vec<Takeoff> = d.takeoffs[..2].to_vec();
+        let new = d.paste_takeoffs(0, &src, quarter(&d), 10.0, 10.0).unwrap();
+        assert_eq!(new.len(), 2);
+        assert!(new.iter().all(|id| !src.iter().any(|t| t.id == *id)));
+        let pasted = d.takeoffs.iter().find(|t| t.id == new[0]).unwrap();
+        assert_eq!(pasted.condition_id, src[0].condition_id);
+        assert_eq!(
+            pasted.geometry,
+            rea_core::edit::translate(&src[0].geometry, 10.0, 10.0).unwrap()
+        );
+        assert_eq!(d.takeoffs.len(), 6);
+        assert!(d.undo());
+        assert_eq!(d.takeoffs.len(), 4);
+    }
+
+    // OST-09-025
+    #[test]
+    fn paste_refused_on_unscaled_or_other_scale_page() {
+        let mut d = filled();
+        let src: Vec<Takeoff> = d.takeoffs.clone();
+        let s = quarter(&d);
+        assert!(d.paste_takeoffs(1, &src, s, 0.0, 0.0).is_err());
+        assert!(d.paste_takeoffs(0, &src, s * 2.0, 0.0, 0.0).is_err());
+        assert!(d.paste_takeoffs(0, &[], s, 0.0, 0.0).is_err());
+        assert_eq!(d.takeoffs.len(), 4);
+    }
+
+    // OST-09-035, OST-04-037
+    #[test]
+    fn rotate_keeps_length_and_blocks_leaving_the_page() {
+        let mut d = filled();
+        let line = d.takeoffs[0].id;
+        let len = |d: &Doc| match &d.takeoffs[0].geometry {
+            Geometry::Polyline(v) => crate::geom::polyline_len(v),
+            _ => panic!("not a line"),
+        };
+        d.move_takeoffs(&[line], 500.0, 500.0).unwrap();
+        let before = len(&d);
+        d.rotate_takeoffs(&[line], 33.0).unwrap();
+        assert!((len(&d) - before).abs() < 1e-9);
+        assert!(d.undo());
+        // The area at the page corner would turn off the page.
+        let area = d.takeoffs[1].id;
+        let shape = d.takeoffs[1].geometry.clone();
+        assert!(d.rotate_takeoffs(&[area], 45.0).is_err());
+        assert_eq!(d.takeoffs[1].geometry, shape);
+        assert!(d.rotate_takeoffs(&[], 45.0).is_err());
+    }
+
     // OST-09-015
     #[test]
     fn split_linear_keeps_length_and_undoes() {
@@ -1146,7 +1370,7 @@ pub mod tests {
         assert!(d.undo());
         // A new edit clears redo.
         let first = d.takeoffs[0].id;
-        d.delete_takeoff(first);
+        d.delete_takeoffs(&[first]);
         assert!(!d.can_redo());
         assert!(d.undo());
         assert_eq!(d.takeoffs, before);
