@@ -1,6 +1,7 @@
 // Hide the console window in release builds.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod bid_ui;
 mod conditions_ui;
 mod doc;
 mod excel;
@@ -93,6 +94,7 @@ struct App {
     info: Option<String>,
     pending: Option<Pending>,
     allow_close: bool,
+    bid: bid_ui::BidUi,
 }
 
 fn model_scale(s: cs::Scale) -> Scale {
@@ -531,6 +533,12 @@ impl eframe::App for App {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
                 });
+                ui.menu_button("Bid", |ui| {
+                    if ui.button("Bid panel...").clicked() {
+                        ui.close();
+                        self.bid.open = true;
+                    }
+                });
                 if let Some(o) = &mut self.open {
                     ui.menu_button("Edit", |ui| {
                         if ui
@@ -703,6 +711,16 @@ impl eframe::App for App {
 
         if export {
             self.export_excel();
+        }
+
+        if let Some(msg) = self.bid.show(&ctx, self.open.as_ref().map(|o| &o.doc)) {
+            match msg {
+                Ok(info) => {
+                    self.info = Some(info);
+                    self.error = None;
+                }
+                Err(e) => self.error = Some(e),
+            }
         }
 
         let mut failed = None;

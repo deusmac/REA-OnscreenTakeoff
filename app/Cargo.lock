@@ -2865,6 +2865,7 @@ name = "rea-desktop"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "rea-bid",
  "rea-core",
  "rea-export",
  "rea-ost",
