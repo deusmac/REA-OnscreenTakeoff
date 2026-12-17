@@ -376,11 +376,70 @@ pub fn sov_sheet(name: &str, lines: &[SovLine]) -> Sheet {
     s
 }
 
+/// An optional cover letter ahead of the proposal. Every field is the user's own text and
+/// starts blank; a blank project line falls back to the estimate name.
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+pub struct CoverLetter {
+    /// Name, company and address, one per line.
+    #[serde(default)]
+    pub addressee: String,
+    #[serde(default)]
+    pub project: String,
+    /// Opening paragraph(s); blank lines separate paragraphs.
+    #[serde(default)]
+    pub intro: String,
+    #[serde(default)]
+    pub signature_name: String,
+    #[serde(default)]
+    pub signature_title: String,
+}
+
+/// The "Cover Letter" sheet: addressee, project line, intro, closing and signature, one
+/// line per row in the first column.
+pub fn cover_letter_sheet(est: &Estimate, c: &CoverLetter) -> Sheet {
+    let mut s = Sheet {
+        name: "Cover Letter".into(),
+        title: vec![],
+        headers: vec![],
+        rows: vec![],
+    };
+    let mut put = |t: &str| s.rows.push(vec![Cell::text(t)]);
+    for l in c.addressee.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        put(l);
+    }
+    put("");
+    let project = if c.project.trim().is_empty() {
+        est.name.as_str()
+    } else {
+        c.project.trim()
+    };
+    s.rows.push(vec![Cell::Bold(format!("Re: {project}"))]);
+    let mut put = |t: &str| s.rows.push(vec![Cell::text(t)]);
+    put("");
+    for l in c.intro.lines() {
+        put(l.trim_end());
+    }
+    if !c.intro.trim().is_empty() {
+        put("");
+    }
+    put("Sincerely,");
+    put("");
+    for l in [&c.signature_name, &c.signature_title] {
+        if !l.trim().is_empty() {
+            put(l.trim());
+        }
+    }
+    s
+}
+
 /// The base bid report plus the Proposal and Schedule of Values sheets. The schedule is
 /// built from the contract estimate (base bid with accepted alternates), by Condition.
 pub fn proposal_book(est: &Estimate) -> Result<Book, BidError> {
     let r = price_with_alternates(est)?;
     let mut b = book(&r.base);
+    if let Some(c) = &est.cover_letter {
+        b.sheets.push(cover_letter_sheet(est, c));
+    }
     b.sheets.push(proposal_sheet(est, &r));
     let contract = contract_estimate(est)?.price()?;
     let lines = schedule_of_values(&contract, SovGroup::Condition)?;
@@ -512,5 +571,60 @@ mod tests {
             .find(|r| r[1] == Data::String("Total".into()))
             .unwrap();
         assert_eq!(total[2], Data::Float(r.project_total.round()));
+    }
+
+    #[test]
+    fn cover_letter_sheet_comes_before_proposal() {
+        let mut e = crate::alternates::tests::two_walls();
+        e.cover_letter = Some(CoverLetter {
+            addressee: "Pat Lee\nAcme Builders\n\n12 Main St".into(),
+            intro: "Thank you for the chance to bid.\nPricing holds 30 days.".into(),
+            signature_name: "Sam Ray".into(),
+            signature_title: "Estimator".into(),
+            ..Default::default()
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("proposal.xlsx");
+        write_proposal(&path, &e).unwrap();
+        let mut wb: Xlsx<_> = open_workbook(&path).unwrap();
+        let names = wb.sheet_names();
+        let at = names.iter().position(|n| n == "Cover Letter").unwrap();
+        assert_eq!(names[at + 1], "Proposal");
+        let text: Vec<String> = rows(&mut wb, "Cover Letter")
+            .iter()
+            .map(|r| r[0].to_string())
+            .collect();
+        assert_eq!(&text[..3], ["Pat Lee", "Acme Builders", "12 Main St"]);
+        assert!(text.contains(&format!("Re: {}", e.name)));
+        assert!(text.contains(&"Pricing holds 30 days.".to_string()));
+        assert_eq!(text.last().unwrap(), "Estimator");
+    }
+
+    #[test]
+    fn blank_cover_letter_keeps_defaults_blank() {
+        let mut e = crate::alternates::tests::two_walls();
+        let c = CoverLetter::default();
+        let s = cover_letter_sheet(&e, &c);
+        let text: Vec<String> = s
+            .rows
+            .iter()
+            .map(|r| match &r[0] {
+                Cell::Text(t) | Cell::Bold(t) => t.clone(),
+                _ => String::new(),
+            })
+            .collect();
+        assert_eq!(
+            text,
+            vec!["", &format!("Re: {}", e.name), "", "Sincerely,", ""]
+        );
+        // No cover letter: the proposal book has no such sheet, and it round-trips.
+        assert!(proposal_book(&e)
+            .unwrap()
+            .sheets
+            .iter()
+            .all(|s| s.name != "Cover Letter"));
+        e.cover_letter = Some(c);
+        let back = Estimate::from_json(&e.to_json().unwrap()).unwrap();
+        assert_eq!(back.cover_letter, Some(CoverLetter::default()));
     }
 }
