@@ -2871,12 +2871,14 @@ dependencies = [
  "rea-bid",
  "rea-core",
  "rea-export",
+ "rea-image",
  "rea-ost",
  "rea-pdf",
  "rea-quickbid",
  "rea-store",
  "rfd",
  "serde",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

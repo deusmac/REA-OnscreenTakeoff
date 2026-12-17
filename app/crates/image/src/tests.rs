@@ -92,7 +92,10 @@ fn two_page_tiff_sizes_and_pixels() {
     assert_eq!((c.width, c.height), (30, 60));
     assert_eq!(&c.rgba[0..4], &[0, 200, 0, 255]);
     // Back to page 0 after the cache moved to page 1.
-    assert_eq!(&f.render_page(0, 1.0).unwrap().rgba[0..4], &[10, 10, 10, 255]);
+    assert_eq!(
+        &f.render_page(0, 1.0).unwrap().rgba[0..4],
+        &[10, 10, 10, 255]
+    );
 }
 
 #[test]

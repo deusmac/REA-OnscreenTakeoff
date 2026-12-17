@@ -5,10 +5,10 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use crate::plan::{Image, PlanSource as PlanFile};
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 use rea_core::model::{Geometry, Id, Page, Point};
 use rea_core::revisions::Similarity;
-use rea_pdf::{Image, PlanFile};
 
 use crate::doc::Doc;
 
@@ -161,7 +161,7 @@ impl Viewer {
         view: Rect,
         ppp: f32,
         file_page: usize,
-    ) -> Result<(), rea_pdf::Error> {
+    ) -> Result<(), crate::plan::Error> {
         let Some(fi) = self.page_file.get(self.page).copied().flatten() else {
             return Ok(()); // no plan file: the page shows blank with its takeoffs
         };
@@ -227,7 +227,7 @@ impl Viewer {
         ctx: &egui::Context,
         page: usize,
         file_page: usize,
-    ) -> Result<(), rea_pdf::Error> {
+    ) -> Result<(), crate::plan::Error> {
         if self.overlay.as_ref().is_some_and(|o| o.page == page) {
             return Ok(());
         }

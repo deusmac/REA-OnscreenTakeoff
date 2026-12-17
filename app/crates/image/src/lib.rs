@@ -270,7 +270,7 @@ fn png_dpi(path: &Path) -> Result<Option<(f32, f32)>, Error> {
     let reader = png::Decoder::new(BufReader::new(File::open(path)?)).read_info()?;
     Ok(reader.info().pixel_dims.and_then(|d| {
         (d.unit == png::Unit::Meter && d.xppu > 0 && d.yppu > 0)
-            .then(|| (d.xppu as f32 * 0.0254, d.yppu as f32 * 0.0254))
+            .then_some((d.xppu as f32 * 0.0254, d.yppu as f32 * 0.0254))
     }))
 }
 

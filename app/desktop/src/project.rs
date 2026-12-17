@@ -7,8 +7,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use crate::plan::PlanSource as PlanFile;
 use rea_core::model::{Measure, Page, Project};
-use rea_pdf::PlanFile;
 use rea_store::Store;
 
 use crate::doc::{result_from_code, Doc, OstSource, Overlay};
