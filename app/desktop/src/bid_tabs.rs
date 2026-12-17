@@ -23,11 +23,12 @@ pub enum Tab {
     Payroll,
     Alternates,
     ChangeOrders,
+    Quotes,
     Proposal,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 8] = [
+    pub const ALL: [Tab; 9] = [
         Tab::Summary,
         Tab::Items,
         Tab::Lines,
@@ -35,6 +36,7 @@ impl Tab {
         Tab::Payroll,
         Tab::Alternates,
         Tab::ChangeOrders,
+        Tab::Quotes,
         Tab::Proposal,
     ];
 
@@ -47,6 +49,7 @@ impl Tab {
             Tab::Payroll => "Payroll",
             Tab::Alternates => "Alternates",
             Tab::ChangeOrders => "Change orders",
+            Tab::Quotes => "Supplier quotes",
             Tab::Proposal => "Proposal",
         }
     }
@@ -69,6 +72,8 @@ pub struct EditState {
     sov_group: SovGroup,
     /// Item detail (sizes, mixture, chain) and the Material swap dialog.
     pub mat: bm::MatState,
+    /// Supplier quotes tab, cover letter and CSV exports.
+    pub quotes: crate::bid_quotes::QuoteState,
 }
 
 /// What a tab did this frame.
@@ -1083,6 +1088,12 @@ pub fn proposal_tab(ui: &mut egui::Ui, est: &mut Estimate, st: &mut EditState) -
             });
         }
         Err(e) => red(ui, &e.to_string()),
+    }
+    ui.separator();
+    let extra = crate::bid_quotes::proposal_extras(ui, est, &mut st.quotes);
+    out.changed |= extra.changed;
+    if extra.msg.is_some() {
+        out.msg = extra.msg;
     }
     ui.separator();
     if ui.button("Export proposal to Excel...").clicked() {

@@ -445,6 +445,7 @@ impl BidUi {
                     Tab::Markups => bid_tabs::markups_tab(ui, est, st),
                     Tab::Alternates => bid_tabs::alternates_tab(ui, est, st),
                     Tab::ChangeOrders => bid_tabs::change_orders_tab(ui, est, st),
+                    Tab::Quotes => crate::bid_quotes::quotes_tab(ui, est, &mut st.quotes),
                     Tab::Proposal => bid_tabs::proposal_tab(ui, est, st),
                     Tab::Payroll | Tab::Summary => bid_tabs::payroll_tab(ui, est, st),
                 })

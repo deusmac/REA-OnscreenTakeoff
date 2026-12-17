@@ -9,6 +9,7 @@
 pub mod alternates;
 pub mod change_orders;
 pub mod estimate;
+pub mod exports;
 pub mod labor;
 pub mod markup;
 pub mod materials;
@@ -16,6 +17,7 @@ pub mod qbp;
 pub mod qty;
 pub mod report;
 pub mod sov;
+pub mod supplier;
 pub mod takeoff;
 
 pub use alternates::{
@@ -28,6 +30,7 @@ pub use estimate::{
     Assembly, Charge, Condition, ConditionResult, Estimate, InsertMode, Item, LaborSpec, Line,
     LineResult, MaterialPrice, Options, Priced, Sub,
 };
+pub use exports::{budget_csv, payroll_csv, BudgetKey};
 pub use markup::{Category, MarkupMethod, PerCategory, SectionMarkup};
 pub use materials::{
     swap_material, Component, ContainerRound, MaterialRef, MaterialTotal, MaterialUse, Mixture,
@@ -35,7 +38,12 @@ pub use materials::{
 };
 pub use qbp::{from_qbp, from_qbp_with, ImportReport, QbpError, QbpMapping, Skipped};
 pub use qty::{QtyMethod, QtySource, Uom};
+pub use report::CoverLetter;
 pub use sov::{schedule_of_values, split_whole_dollars, SovGroup, SovLine};
+pub use supplier::{
+    apply_quotes, compare, request_list, ApplyChoice, ApplyReport, Comparison, QuoteBook,
+    RequestGroup, SupplierQuote,
+};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum BidError {
@@ -103,4 +111,8 @@ pub enum BidError {
     ZeroYield(String),
     #[error("cannot swap: {0}")]
     SwapIncompatible(String),
+    #[error("quote from {0} has a negative or missing price, freight or tax")]
+    BadQuote(String),
+    #[error("there is no supplier quote number {0}")]
+    UnknownSupplier(usize),
 }

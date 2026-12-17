@@ -253,6 +253,12 @@ pub struct Estimate {
     /// Exclusions listed on the proposal (QB-13-001 to QB-13-009).
     #[serde(default)]
     pub exclusions: Vec<String>,
+    /// Supplier quotes and item vendor categories (`supplier` module).
+    #[serde(default, skip_serializing_if = "crate::supplier::QuoteBook::is_empty")]
+    pub quotes: crate::supplier::QuoteBook,
+    /// Optional cover letter printed ahead of the proposal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_letter: Option<crate::report::CoverLetter>,
 }
 
 /// One priced line.
