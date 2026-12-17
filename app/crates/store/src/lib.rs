@@ -671,6 +671,86 @@ mod tests {
         ));
     }
 
+    /// Awkward f64 values must reload bit for bit through the JSON columns and the `extra`
+    /// table (CLAUDE.md Traps 3; no ledger ID yet). Needs serde_json `float_roundtrip`.
+    #[test]
+    // The 18-digit literal below is meant to exceed f64 precision; the parser rounds it.
+    #[allow(clippy::excessive_precision)]
+    fn awkward_floats_reload_bit_for_bit() {
+        let mut awkward = vec![
+            0.1 + 0.2,
+            1.0 / 3.0,
+            123456.789012345678,
+            f64::EPSILON,
+            1.0 + f64::EPSILON,
+            f64::EPSILON * 3.0,
+            -2.0 / 3.0,
+            2.638344616030823e-256,
+            7.689539722041643e164,
+            f64::MIN_POSITIVE,
+            f64::MAX,
+            5e-324,
+        ];
+        // Deterministic spread of finite bit patterns so the test does not depend on a few
+        // hand-picked numbers.
+        let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+        while awkward.len() < 2000 {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let v = f64::from_bits(seed);
+            if v.is_finite() {
+                awkward.push(v);
+            }
+        }
+        let pts: Vec<Point> = awkward.chunks(2).map(|c| pt(c[0], c[1])).collect();
+        let takeoffs = vec![Takeoff {
+            id: 50,
+            page_id: 10,
+            condition_id: 20,
+            bid_area_id: None,
+            negative: false,
+            geometry: Geometry::Polyline(pts),
+        }];
+        let mut pg = page();
+        pg.scale.as_mut().unwrap().real_per_page_unit = 1.0 / 3.0;
+        let path = temp("awkward_floats");
+        {
+            let mut s = Store::create(&path, &project()).unwrap();
+            s.save_pages(&[pg.clone()]).unwrap();
+            s.save_conditions(&[condition()]).unwrap();
+            s.save_takeoffs(&takeoffs).unwrap();
+            s.save_extra("awkward", &awkward).unwrap();
+        }
+        let s = Store::open(&path).unwrap();
+        let back: Vec<f64> = s.load_extra("awkward").unwrap().unwrap();
+        assert_eq!(back.len(), awkward.len());
+        for (a, b) in awkward.iter().zip(&back) {
+            assert_eq!(
+                a.to_bits(),
+                b.to_bits(),
+                "extra value {a:e} reloaded as {b:e}"
+            );
+        }
+        let pages = s.load_pages().unwrap();
+        let scale = pages[0].scale.as_ref().unwrap().real_per_page_unit;
+        assert_eq!(scale.to_bits(), (1.0f64 / 3.0).to_bits());
+        let loaded = s.load_takeoffs().unwrap();
+        let Geometry::Polyline(got) = &loaded[0].geometry else {
+            panic!("geometry kind changed on reload");
+        };
+        let flat: Vec<f64> = got.iter().flat_map(|p| [p.x, p.y]).collect();
+        for (a, b) in awkward.iter().zip(&flat) {
+            assert_eq!(
+                a.to_bits(),
+                b.to_bits(),
+                "point value {a:e} reloaded as {b:e}"
+            );
+        }
+        drop(s);
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[test]
     fn migrates_empty_file() {
         let path = temp("migrate_empty");

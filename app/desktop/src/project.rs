@@ -237,6 +237,10 @@ mod tests {
     }
 
     /// Real job from JC's corpus (not in the repo): run with `-- --ignored`.
+    /// It failed at `assert_eq!(r.ost, d.ost)` (CLAUDE.md Traps 3). serde_json
+    /// `float_roundtrip` is now on in rea-store, and rea-store's
+    /// `awkward_floats_reload_bit_for_bit` shows JSON f64 values now reload exactly.
+    /// This test still needs a re-run on JC's PC, where the corpus lives, to confirm.
     #[test]
     #[ignore]
     fn saved_ost_job_keeps_exact_totals() {
