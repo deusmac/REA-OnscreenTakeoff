@@ -543,6 +543,7 @@ fn priced_view(ui: &mut egui::Ui, p: &Priced) {
             ui.strong(money(p.bid_total));
             ui.end_row();
         });
+        crate::bid_materials::bill_view(ui, &p.bill);
     });
 }
 
@@ -627,6 +628,7 @@ pub(crate) mod tests {
                 }),
                 oc_factors: None,
                 default_height: None,
+                ..Default::default()
             }],
             conditions: vec![Condition {
                 number: 1,

@@ -8,6 +8,10 @@ use crate::markup::{
     apply_additional, price_section, AdditionalMarkup, AdditionalResult, Category, MarkupMethod,
     PerCategory, SectionCost, SectionMarkup, SectionPrice,
 };
+use crate::materials::{
+    cost_use, material_bill, round_per_item, Component, ContainerRound, MaterialRef, MaterialTotal,
+    MaterialUse, Mixture, UseKind, Variant,
+};
 use crate::qty::{item_qty, DirectQty, OcFactors, QtyInput, QtyMethod, QtySource, Uom};
 use crate::BidError;
 
@@ -21,6 +25,9 @@ pub struct Options {
     pub hours_per_day: f64,
     #[serde(default)]
     pub markup_method: MarkupMethod,
+    /// Whole-container rounding for items priced by container (QB-09-011).
+    #[serde(default)]
+    pub container_round: ContainerRound,
 }
 
 fn eight() -> f64 {
@@ -33,6 +40,7 @@ impl Default for Options {
             labor_on_waste: false,
             hours_per_day: 8.0,
             markup_method: MarkupMethod::Straight,
+            container_round: ContainerRound::Off,
         }
     }
 }
@@ -43,7 +51,8 @@ pub enum MaterialPrice {
     /// price per `per` units (1, 100 or 1000): total = qty * price / per (QB-07-058).
     PerUnit { price: f64, per: f64 },
     /// price per container of `units` item units: total = qty / units * price.
-    /// unknown QB-U-03: whether containers round up first; we do not round.
+    /// unknown QB-U-03: whether containers round up first; `Options::container_round`
+    /// chooses (exact by default).
     PerContainer { price: f64, units: f64 },
 }
 
@@ -56,7 +65,7 @@ pub struct LaborSpec {
 
 /// A bid-level item: material, labor or both, one UOM, one price and one waste factor
 /// for the whole bid (QB-05-001, QB-05-016).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Item {
     pub code: String,
     pub description: String,
@@ -76,6 +85,15 @@ pub struct Item {
     /// Item default height in feet; overrides the Condition height (QB-05-054).
     #[serde(default)]
     pub default_height: Option<f64>,
+    /// Sizes and styles, each with its own price (QB-05-069 to QB-05-081).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub variants: Vec<Variant>,
+    /// Made of other items per a yield; replaces the item's own price (QB-05-083).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mixture: Option<Mixture>,
+    /// Items added at a ratio per unit of this item (QB-05-032 to QB-05-034).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chain: Vec<Component>,
 }
 
 /// One row of a Condition's item grid (QB-05-015, QB-07-051 to QB-07-053).
@@ -102,6 +120,9 @@ pub struct Line {
     /// Section override for this line.
     #[serde(default)]
     pub section: Option<String>,
+    /// Size or style of the item; None is the item's own price (QB-05-015, QB-05-073).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
 }
 
 fn one() -> f64 {
@@ -123,6 +144,7 @@ impl Line {
             direct: None,
             pct_base: 100.0,
             section: None,
+            variant: None,
         }
     }
 }
@@ -238,6 +260,8 @@ pub struct Estimate {
 pub struct LineResult {
     pub item: String,
     pub description: String,
+    /// Size or style priced on this line.
+    pub variant: Option<String>,
     pub section: String,
     pub uom: Uom,
     /// Quantity with waste (what the grid shows).
@@ -254,6 +278,8 @@ pub struct LineResult {
     pub total: f64,
     /// Selling price share after section markups (allocated by category).
     pub selling: f64,
+    /// Materials this line buys: its item, or its mixture components, then chained items.
+    pub materials: Vec<MaterialUse>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -283,6 +309,8 @@ pub struct Priced {
     pub selling_subtotal: f64,
     pub additional: Vec<AdditionalResult>,
     pub bid_total: f64,
+    /// Material bill by item and size or style, with containers and extra quantity.
+    pub bill: Vec<MaterialTotal>,
 }
 
 impl Priced {
@@ -338,21 +366,23 @@ impl Estimate {
             item: l.item.clone(),
             source: Box::new(e),
         })?;
-        let material = match item.material {
-            None => 0.0,
-            Some(MaterialPrice::PerUnit { price, per }) => {
-                if per <= 0.0 {
-                    return Err(BidError::BadPricePer(item.code.clone()));
-                }
-                q.with_waste * price / per
-            }
-            Some(MaterialPrice::PerContainer { price, units }) => {
-                if units <= 0.0 {
-                    return Err(BidError::BadPricePer(item.code.clone()));
-                }
-                q.with_waste / units * price
-            }
-        };
+        let variant = self.variant(&item.code, l.variant.as_deref())?;
+        let mut materials = Vec::new();
+        self.material_uses(
+            &MaterialRef {
+                item: item.code.clone(),
+                variant: l.variant.clone(),
+            },
+            q.with_waste,
+            UseKind::Own,
+            0,
+            &mut materials,
+        )?;
+        let whole = self.options.container_round == ContainerRound::PerLine;
+        for u in &mut materials {
+            cost_use(u, whole)?;
+        }
+        let material: f64 = materials.iter().map(|u| u.cost).sum();
         let labor_qty = if self.options.labor_on_waste {
             q.with_waste
         } else {
@@ -362,12 +392,14 @@ impl Estimate {
             None => Default::default(),
             Some(spec) => {
                 let crew = crew_rate(&spec.crew, &self.payroll)?;
-                labor_cost(labor_qty, spec.per_hour, l.pct_base, &crew)?
+                let per_hour = variant.and_then(|v| v.per_hour).unwrap_or(spec.per_hour);
+                labor_cost(labor_qty, per_hour, l.pct_base, &crew)?
             }
         };
         Ok(LineResult {
             item: item.code.clone(),
             description: item.description.clone(),
+            variant: l.variant.clone(),
             section: l.section.clone().unwrap_or_else(|| item.section.clone()),
             uom: item.uom,
             qty: q.with_waste,
@@ -380,6 +412,7 @@ impl Estimate {
             man_hours: lab.man_hours,
             total: material + lab.wages,
             selling: 0.0,
+            materials,
         })
     }
 
@@ -398,16 +431,24 @@ impl Estimate {
         for c in &self.conditions {
             let mut lines = Vec::with_capacity(c.lines.len());
             for l in &c.lines {
-                let r = self.price_line(c, l)?;
-                let s = slot(&mut costs, &r.section);
-                s.direct.add(Category::Material, r.material);
-                s.direct.add(Category::Labor, r.labor);
-                s.labor_burden += r.burden;
-                s.man_hours += r.man_hours;
-                lines.push(r);
+                lines.push(self.price_line(c, l)?);
             }
             conditions.push((c, lines));
         }
+        if self.options.container_round == ContainerRound::PerItem {
+            round_per_item(conditions.iter_mut().flat_map(|(_, ls)| ls.iter_mut()));
+        }
+        for r in conditions.iter().flat_map(|(_, ls)| ls) {
+            let s = slot(&mut costs, &r.section);
+            s.direct.add(Category::Material, r.material);
+            s.direct.add(Category::Labor, r.labor);
+            s.labor_burden += r.burden;
+            s.man_hours += r.man_hours;
+        }
+        let bill = material_bill(
+            conditions.iter().flat_map(|(_, ls)| ls),
+            self.options.container_round,
+        );
         for sub in self.subs.iter().filter(|s| s.accepted) {
             slot(&mut costs, &sub.section)
                 .direct
@@ -488,6 +529,7 @@ impl Estimate {
             selling_subtotal,
             additional,
             bid_total,
+            bill,
         })
     }
 
@@ -568,6 +610,7 @@ pub(crate) mod tests {
                 }),
                 oc_factors: None,
                 default_height: None,
+                ..Default::default()
             },
             Item {
                 code: "GWB-58X".into(),
@@ -589,6 +632,7 @@ pub(crate) mod tests {
                 }),
                 oc_factors: None,
                 default_height: None,
+                ..Default::default()
             },
         ];
         let stud = Line {

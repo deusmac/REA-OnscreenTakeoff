@@ -3,6 +3,7 @@
 
 mod annotations;
 mod bid_edit;
+mod bid_materials;
 mod bid_tabs;
 mod bid_ui;
 mod conditions_ui;

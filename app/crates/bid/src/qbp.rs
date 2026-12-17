@@ -460,6 +460,7 @@ impl ItemConv<'_> {
             default_height: default_height
                 .filter(|h| *h > 0.0)
                 .map(|h| h / TENTHS_MM_PER_FOOT),
+            ..Default::default()
         }))
     }
 
