@@ -12,6 +12,9 @@ use crate::area::{
     area_results, grid_length, grid_tile_count, rounded_perimeter, rounded_ring, slope_factor,
     tile_count_average, AreaShape, Grid,
 };
+use crate::attachments::{
+    area_minus_attachments, attachment_totals, perimeter_plus_attachments, Attached,
+};
 use crate::count::{count_results, CountDims, CountShape};
 use crate::linear::{
     linear_results, ost_segment, points_inside, LinearInput, Opening, Point, Slope,
@@ -235,6 +238,18 @@ fn results(ctx: &Ctx, c: &OstCondition, ts: &[&OstTakeoff]) -> HashMap<u32, f64>
                     .filter(|(_, kc)| kc.kind == AREA)
                     .map(|(k, _)| k.pairs())
                     .collect();
+                // Count objects on the area are attachments (AA, AL; OST-05-040).
+                let attached: Vec<Attached> = ctx
+                    .kids_of(t)
+                    .filter(|(_, kc)| matches!(kc.kind, COUNT | ATTACHED_COUNT | COUNT_POINT))
+                    .map(|(k, kc)| Attached {
+                        shape: count_shape(kc.shape),
+                        width: kc.width,
+                        depth: kc.depth,
+                        sign: k.sign(),
+                    })
+                    .collect();
+                let att = attachment_totals(&attached);
                 let refs: Vec<&[Point]> = rings.iter().map(Vec::as_slice).collect();
                 let shape = AreaShape {
                     outer: &outer,
@@ -267,7 +282,7 @@ fn results(ctx: &Ctx, c: &OstCondition, ts: &[&OstTakeoff]) -> HashMap<u32, f64>
                 let k = t.sign();
                 for (code, v) in [
                     (11, r.area),
-                    (12, r.area), // minus attachments; attachments not modeled
+                    (12, area_minus_attachments(r.area, &att)),
                     (14, r.perimeter_without_backouts),
                     (15, r.perimeter),
                     (16, grid_length(&shape, &grid)),
@@ -275,7 +290,7 @@ fn results(ctx: &Ctx, c: &OstCondition, ts: &[&OstTakeoff]) -> HashMap<u32, f64>
                     (18, grid_tile_count(&shape, &grid) as f64),
                     (19, 1.0),
                     (21, r.volume),
-                    (33, r.perimeter), // plus attachments; attachments not modeled
+                    (33, perimeter_plus_attachments(r.perimeter, &att)),
                     (34, r.area_ignore_backouts),
                 ] {
                     add(code, k * v);
@@ -284,13 +299,10 @@ fn results(ctx: &Ctx, c: &OstCondition, ts: &[&OstTakeoff]) -> HashMap<u32, f64>
         }
         COUNT | ATTACHED_COUNT | COUNT_POINT => {
             let n: f64 = ts.iter().map(|t| t.sign()).sum();
-            let shape = match c.shape {
-                1 => CountShape::Circle,
-                3 => CountShape::Rectangle,
-                12 => CountShape::Shape12,
-                _ => CountShape::Square,
-            };
-            let r = count_results(n, CountDims::new(shape, c.height, c.width, c.depth));
+            let r = count_results(
+                n,
+                CountDims::new(count_shape(c.shape), c.height, c.width, c.depth),
+            );
             for (code, v) in [
                 (23, r.count),
                 (24, r.total_height),
@@ -308,6 +320,16 @@ fn results(ctx: &Ctx, c: &OstCondition, ts: &[&OstTakeoff]) -> HashMap<u32, f64>
         _ => {}
     }
     out
+}
+
+/// OST count `Shape` code to our shape: 1 circle, 3 rectangle, 12 shape 12, else square.
+fn count_shape(code: i64) -> CountShape {
+    match code {
+        1 => CountShape::Circle,
+        3 => CountShape::Rectangle,
+        12 => CountShape::Shape12,
+        _ => CountShape::Square,
+    }
 }
 
 /// The stored total rows of one bid, sorted by key.
@@ -517,6 +539,30 @@ mod tests {
         assert!(near(w[2], 0.0)); // one segment minus one negative segment
         assert!(near(rows[1].quantities[0], 1.0));
         assert_eq!(rows[1].quantities[1], None); // unused slot
+    }
+
+    // Spec 7.3 (OST-05-023): code 12 is area minus attachments, code 33 perimeter plus
+    // attachments; a 24 x 24 light on a 120 x 120 ceiling. Codes 11 and 15 are unchanged.
+    #[test]
+    fn area_attachment_codes_12_and_33() {
+        let mut light = cond(2, ATTACHED_COUNT, [23, 0, 0], [0, -1, -1]);
+        light.width = 24.0;
+        let mut on = tk(11, 2, &[0.0, 0.0, 60.0, 60.0]);
+        on.parent = Some(10);
+        let job = OstJob {
+            conditions: vec![cond(1, AREA, [11, 12, 33], [5, 5, 2]), light],
+            takeoffs: vec![
+                tk(10, 1, &[0.0, 0.0, 120.0, 0.0, 120.0, 120.0, 0.0, 120.0]),
+                on,
+            ],
+            ..Default::default()
+        };
+        let rows = bid_totals(&job);
+        let q = &rows[0].quantities;
+        assert!(near(q[0], 14400.0));
+        assert!(near(q[1], 14400.0 - 576.0));
+        assert!(near(q[2], 480.0 + 96.0));
+        assert!(near(rows[1].quantities[0], 1.0));
     }
 
     // Format notes: an area backout counts with its parent; typical-group takeoffs are out.

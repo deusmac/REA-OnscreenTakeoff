@@ -244,6 +244,8 @@ struct Snapshot {
     markup: rea_core::annotations::Markup,
 }
 
+mod attach;
+
 pub struct Doc {
     pub project: Project,
     pub pages: Vec<Page>,

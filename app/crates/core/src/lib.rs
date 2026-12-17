@@ -4,6 +4,7 @@
 
 pub mod annotations;
 pub mod area;
+pub mod attachments;
 pub mod backout;
 pub mod count;
 pub mod edit;

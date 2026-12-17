@@ -209,4 +209,8 @@ pub struct TypicalSetup {
     /// Repeats of a typical page (OST-10-051). Absent, 0 or 1 counts the page once.
     pub page_repeats: std::collections::BTreeMap<Id, u32>,
     pub zones: Vec<PageZone>,
+    /// Attachment links, child takeoff id to parent takeoff id (OST-05-040).
+    // shortcut: kept with the project extras here so it saves and undoes with them; it
+    // moves to a takeoff `parent_id` when the takeoff table grows one.
+    pub attachments: std::collections::BTreeMap<Id, Id>,
 }
