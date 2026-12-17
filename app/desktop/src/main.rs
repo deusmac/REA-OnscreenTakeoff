@@ -9,6 +9,7 @@ mod conditions_ui;
 mod doc;
 mod excel;
 mod geom;
+mod plan;
 mod project;
 mod quantities;
 mod revisions_ui;
@@ -196,7 +197,7 @@ impl App {
             Pending::New => {
                 if let Some(p) = rfd::FileDialog::new()
                     .set_title("New project from plan PDF")
-                    .add_filter("Plan PDF", &["pdf"])
+                    .add_filter("Plans (PDF, TIFF, PNG, JPEG)", &plan::PLAN_EXTENSIONS)
                     .pick_file()
                 {
                     self.load(&p);
@@ -206,7 +207,17 @@ impl App {
                 if let Some(p) = rfd::FileDialog::new()
                     .add_filter(
                         "Projects, OST jobs and plans",
-                        &[project::EXT, "osp", "ost", "pdf"],
+                        &[
+                            project::EXT,
+                            "osp",
+                            "ost",
+                            "pdf",
+                            "tif",
+                            "tiff",
+                            "png",
+                            "jpg",
+                            "jpeg",
+                        ],
                     )
                     .pick_file()
                 {
