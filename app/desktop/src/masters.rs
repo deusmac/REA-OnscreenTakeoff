@@ -490,6 +490,9 @@ mod tests {
             labor: None,
             oc_factors: None,
             default_height: None,
+            variants: Vec::new(),
+            mixture: None,
+            chain: Vec::new(),
         });
         e.assemblies.push(Assembly {
             name: assembly.into(),

@@ -18,6 +18,9 @@ Newest entry on top. Older entries are never deleted.
   of values, proposal sheet, zone tool and grouping, page repeats, overlays, replace sheet,
   revision delta, multi-select and edit, backouts, point snap, annotations, named views,
   attachment rules (codes 12, 33), image and TIFF plans. 310 passed, 0 failed, 5 ignored.
+- Rounds six and seven: attachments UI, page rotate, bitonal TIFF, concave zones, hot links,
+  find text, print to PDF, typical groups, masters, compare colors, bid material rules.
+  411 passed, 0 failed, 5 ignored.
 
 ### 2026-11-16 - CLAUDE.md rewrite
 - CLAUDE.md cut from 335 to under 200 lines. The old changelog (section 9) is below, unchanged.

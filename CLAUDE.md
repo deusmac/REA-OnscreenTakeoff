@@ -186,11 +186,13 @@ Data and systems:
 ## 11. Status
 Phase 1 nearly done: M0 to M4 built; OST quantity rules match 99.82% of 46,173 stored quantities;
 OST (37 of 38 .osp) and QuickBid (17 of 17 .qbp) readers work. Branch
-`claude/rea-bid-engine-2026-12-17` added the `rea-bid` engine and Bid window (editing, alternates,
-change orders, proposal, .qbp import), Excel export, snaps, multi-select and edit, backouts, zones,
-page repeats, overlays and revisions, annotations, attachment rules, image and TIFF plans. None of
-it seen on screen yet. Not built: attachment UI, page rotate in the viewer, bitonal TIFF, typical
-groups in the model, concave zones, hot links, find text, printing. Traps 3: `float_roundtrip` now
-on; re-run the ignored round-trip test on JC's PC. Plan and gap list: `docs/handoff-2026-12-17.md`.
+`claude/rea-bid-engine-2026-12-17` (rounds one to seven, 411 tests) added the `rea-bid` engine and
+Bid window (editing, alternates, change orders, proposal, .qbp import, material rules), Excel and
+PDF output, snaps, multi-select and edit, backouts, zones of any simple shape, typical groups,
+overlays with compare colors, revisions, annotations, hot links, find text, attachments, page
+rotate, image and TIFF plans, masters. None of it seen on screen yet. Not built: simplify and
+join, deskew, OS printing, supplier quotes, accounting exports, multi-user. Traps 3:
+`float_roundtrip` now on; re-run the ignored round-trip test on JC's PC. Plan and gap list:
+`docs/handoff-2026-12-17.md`.
 JC owes: one reference export of a real job (OST Summary and Estimate, QuickBid bid summary) into `reference/`.
 Untracked `AGENTS.md` in the repo root is an older copy of this file; do not rely on it. Full log: `docs/HISTORY.md`.
