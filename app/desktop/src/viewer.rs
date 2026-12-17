@@ -43,9 +43,29 @@ pub struct Viewer {
     pub last_input: Instant,
     base: Option<Shown>,
     detail: Option<Shown>,
-    /// Low-detail render of the overlay page, recolored (see `overlay_tint`).
+    /// Low-detail render of the overlay page, recolored (see `overlay_tint`), or the
+    /// compare composite in base page points (see `compare_composite`).
     overlay: Option<Shown>,
+    /// What `overlay` was made from, so it is rebuilt only when that changes.
+    overlay_key: Option<OverlayKey>,
     pub last_render_ms: u128,
+}
+
+/// The base page and alignment for an overlay compare composite.
+#[derive(Debug, Clone, Copy)]
+pub struct OverlayCompare {
+    /// Project page index of the base (old) page.
+    pub base_page: usize,
+    pub base_file_page: usize,
+    /// Overlay page points to base page points.
+    pub align: Similarity,
+}
+
+/// Overlay page and, for a compare composite, base page and alignment bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct OverlayKey {
+    page: usize,
+    compare: Option<(usize, [u64; 4])>,
 }
 
 /// A rendered image on the GPU and the part of the page it covers.
@@ -112,6 +132,7 @@ impl Viewer {
             base: None,
             detail: None,
             overlay: None,
+            overlay_key: None,
             last_render_ms: 0,
         }
     }
@@ -282,6 +303,8 @@ impl Viewer {
     }
 
     /// Renders the overlay page (project page index `page`) once, at the low-detail size.
+    /// With `compare`, renders the base page too and shows the compare composite instead
+    /// of the tinted overlay (see `compare_composite`).
     // shortcut: overlay is the low-detail whole-page image only, no sharp zoomed render;
     // add a detail pass like `refresh` if overlays look soft at high zoom.
     pub fn refresh_overlay(
@@ -289,10 +312,22 @@ impl Viewer {
         ctx: &egui::Context,
         page: usize,
         file_page: usize,
+        compare: Option<OverlayCompare>,
     ) -> Result<(), crate::plan::Error> {
-        if self.overlay.as_ref().is_some_and(|o| o.page == page) {
+        let key = OverlayKey {
+            page,
+            compare: compare.map(|c| {
+                let a = c.align;
+                (
+                    c.base_page,
+                    [a.scale, a.rotation, a.tx, a.ty].map(f64::to_bits),
+                )
+            }),
+        };
+        if self.overlay.is_some() && self.overlay_key == Some(key) {
             return Ok(());
         }
+        self.overlay_key = Some(key);
         let Some(fi) = self.page_file.get(page).copied().flatten() else {
             self.overlay = None;
             return Ok(());
@@ -300,6 +335,12 @@ impl Viewer {
         let size = self.sizes.get(page).copied().unwrap_or(Vec2::splat(1.0));
         let scale = BASE_PX / size.x.max(size.y);
         let mut img = self.files[fi].render_page(file_page, scale)?;
+        if let Some(c) = compare {
+            if let Some(shown) = self.compare_composite(ctx, &img, scale, c)? {
+                self.overlay = Some(shown);
+                return Ok(());
+            }
+        }
         overlay_tint(&mut img.rgba);
         self.overlay = Some(Shown {
             tex: Self::upload(ctx, "overlay", img),
@@ -311,6 +352,67 @@ impl Viewer {
         Ok(())
     }
 
+    /// The compare composite: the base page (old) against the overlay render (new) brought
+    /// onto the base page's pixel grid through the alignment. Old only shows red, new only
+    /// green, common gray. The result lies in base page points, so it is drawn without the
+    /// alignment. `None` when the base page has no plan file or the compare fails, so the
+    /// caller falls back to the plain tint. OST-11-049, OST-11-059.
+    fn compare_composite(
+        &self,
+        ctx: &egui::Context,
+        over: &Image,
+        over_scale: f32,
+        c: OverlayCompare,
+    ) -> Result<Option<Shown>, crate::plan::Error> {
+        use rea_core::sheet_compare::{compare_ink, resample, CompareColors, Raster};
+        let Some(bi) = self.page_file.get(c.base_page).copied().flatten() else {
+            return Ok(None);
+        };
+        let size = self
+            .sizes
+            .get(c.base_page)
+            .copied()
+            .unwrap_or(Vec2::splat(1.0));
+        let scale = BASE_PX / size.x.max(size.y);
+        let base = self.files[bi].render_page(c.base_file_page, scale)?;
+        let src = Raster {
+            rgba: &over.rgba,
+            width: over.width,
+            height: over.height,
+            px_per_pt: f64::from(over_scale),
+        };
+        let composite = resample(src, base.width, base.height, f64::from(scale), &c.align)
+            .and_then(|moved| {
+                compare_ink(
+                    &base.rgba,
+                    &moved,
+                    base.width,
+                    base.height,
+                    &CompareColors::default(),
+                )
+            });
+        let Ok(rgba) = composite else {
+            return Ok(None);
+        };
+        let img = Image {
+            width: base.width,
+            height: base.height,
+            rgba,
+        };
+        // The render covers whole pixels, which may run a little past the page edge.
+        let area = Rect::from_min_size(
+            Pos2::ZERO,
+            Vec2::new(img.width as f32, img.height as f32) / scale,
+        );
+        Ok(Some(Shown {
+            tex: Self::upload(ctx, "overlay", img),
+            page: c.base_page,
+            quarters: 0,
+            scale,
+            area,
+        }))
+    }
+
     /// Draws the overlay page over the plan through its alignment (overlay page points to
     /// base page points). OST-11-049 to OST-11-063.
     pub fn paint_overlay(
@@ -320,8 +422,16 @@ impl Viewer {
         page: usize,
         align: &Similarity,
     ) {
-        let Some(o) = self.overlay.as_ref().filter(|o| o.page == page) else {
+        let key = self.overlay_key.filter(|k| k.page == page);
+        let Some(o) = self.overlay.as_ref().filter(|_| key.is_some()) else {
             return;
+        };
+        // A compare composite already lies in base page points; it carries the base page's
+        // index, while a tinted overlay (also the compare fallback) carries `page`.
+        let align = if key.is_some_and(|k| k.compare.is_some()) && o.page != page {
+            &Similarity::IDENTITY
+        } else {
+            align
         };
         let corners = [
             (o.area.left_top(), Pos2::new(0.0, 0.0)),

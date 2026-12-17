@@ -11,12 +11,25 @@ use crate::tools::{Tool, Tools};
 /// Quantities within this of each other count as unchanged in the delta window.
 const DELTA_TOLERANCE: f64 = 1e-6;
 
-#[derive(Default)]
 pub struct RevisionsUi {
     /// Page index the delta window compares the current page against.
     compare: Option<usize>,
     show_delta: bool,
+    /// Overlay drawn as a compare composite (this page only red, overlay only green,
+    /// common gray); off falls back to the plain blue tint over the page.
+    pub compare_colors: bool,
     pub message: Option<String>,
+}
+
+impl Default for RevisionsUi {
+    fn default() -> Self {
+        RevisionsUi {
+            compare: None,
+            show_delta: false,
+            compare_colors: true,
+            message: None,
+        }
+    }
 }
 
 fn label(doc: &Doc, i: usize) -> String {
@@ -64,6 +77,11 @@ impl RevisionsUi {
         if ui.checkbox(&mut visible, "Show").changed() {
             doc.set_overlay_visible(page, visible);
         }
+        ui.checkbox(&mut self.compare_colors, "Compare colors")
+            .on_hover_text(
+                "Red: only on this page. Green: only on the overlay. Gray: on both. \
+                 Off shows the overlay as a blue tint over the page.",
+            );
         if ui
             .selectable_label(tools.tool == Tool::AlignOverlay, "Align")
             .on_hover_text("Click two points on the overlay, then the same two on the page")

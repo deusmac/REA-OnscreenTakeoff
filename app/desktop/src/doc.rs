@@ -252,6 +252,7 @@ struct Snapshot {
 }
 
 mod attach;
+mod masters;
 mod rotation;
 
 pub struct Doc {

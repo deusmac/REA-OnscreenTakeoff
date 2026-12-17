@@ -11,6 +11,8 @@ mod excel;
 mod find;
 mod geom;
 mod links;
+mod masters;
+mod masters_ui;
 mod page_turn;
 mod plan;
 mod project;
@@ -110,6 +112,7 @@ struct App {
     pending: Option<Pending>,
     allow_close: bool,
     bid: bid_ui::BidUi,
+    masters: masters_ui::MastersUi,
 }
 
 fn model_scale(s: cs::Scale) -> Scale {
@@ -629,6 +632,10 @@ impl eframe::App for App {
                         ui.close();
                         self.export_excel();
                     }
+                    if ui.button("Masters...").clicked() {
+                        ui.close();
+                        self.masters.open = true;
+                    }
                     ui.separator();
                     if ui.button("Exit").clicked() {
                         ui.close();
@@ -804,6 +811,22 @@ impl eframe::App for App {
             if let Some(o) = &mut self.open {
                 o.doc.estimate = self.bid.estimate().cloned();
                 o.doc.touch();
+            }
+        }
+        if let Some(r) = self
+            .masters
+            .show(&ctx, self.open.as_mut().map(|o| &mut o.doc))
+        {
+            if r.estimate_changed {
+                self.bid
+                    .adopt(self.open.as_ref().and_then(|o| o.doc.estimate.clone()));
+            }
+            match r.message {
+                Ok(info) => {
+                    self.info = Some(info);
+                    self.error = None;
+                }
+                Err(e) => self.error = Some(e),
             }
         }
 
@@ -987,7 +1010,12 @@ impl eframe::App for App {
                 {
                     if let Some(oi) = o.doc.pages.iter().position(|p| p.id == ov.page_id) {
                         let ofp = o.doc.pages[oi].file_page_index as usize;
-                        if let Err(e) = o.viewer.refresh_overlay(&ctx, oi, ofp) {
+                        let compare = o.revs.compare_colors.then_some(viewer::OverlayCompare {
+                            base_page: o.viewer.page,
+                            base_file_page: file_page,
+                            align: ov.align,
+                        });
+                        if let Err(e) = o.viewer.refresh_overlay(&ctx, oi, ofp, compare) {
                             failed = Some(e.to_string());
                         }
                         o.viewer.paint_overlay(&painter, view, oi, &ov.align);
