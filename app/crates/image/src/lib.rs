@@ -1,7 +1,8 @@
 //! Raster plan loading (TIFF, PNG, JPEG) with the same page API as `rea-pdf`, so the
 //! viewer can show scanned plans like PDF pages. Covers the plan import file types of
 //! OST-03-011 and OST-03-016 (a multipage TIFF becomes one page per image) and the per-page
-//! quarter-turn rotation of OST-11-030 (`rotate_quarter`).
+//! quarter-turn rotation of OST-11-030 (`rotate_quarter`). TIFF pixel formats, bitonal and
+//! palette included, are expanded in `tiff_px`.
 //!
 //! Page coordinates are points (1/72 in) with the origin at the top-left corner. A render
 //! scale is output pixels per point. An image pixel is `72 / dpi` points.
@@ -10,6 +11,8 @@ use std::fs::File;
 use std::io::{BufReader, Read, Seek};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+
+mod tiff_px;
 
 /// Dots per inch assumed when the file carries no resolution.
 // shortcut: 200 DPI is the common scan resolution for plan sets; a file without a
@@ -32,6 +35,8 @@ pub enum Error {
     Png(#[from] png::DecodingError),
     #[error("unsupported TIFF pixel format {0}")]
     Unsupported(String),
+    #[error("TIFF compression {0} is not supported; resave the plan as CCITT Group 4, LZW or uncompressed")]
+    Compression(String),
     #[error("not a plan image type: {0}")]
     Extension(String),
     #[error("page {0} does not exist")]
@@ -199,7 +204,7 @@ impl ImageFile {
             }
         }
         let img = Arc::new(match self.kind {
-            Kind::Tiff => tiff_decode(BufReader::new(File::open(&self.path)?), index)?,
+            Kind::Tiff => tiff_px::decode(&std::fs::read(&self.path)?, index)?,
             Kind::Other => {
                 let rgba = image::open(&self.path)?.into_rgba8();
                 Image {
@@ -316,45 +321,6 @@ fn tiff_pages<R: Read + Seek>(r: R) -> Result<Vec<PageInfo>, Error> {
         dec.next_image()?;
     }
     Ok(pages)
-}
-
-fn tiff_decode<R: Read + Seek>(r: R, index: usize) -> Result<Image, Error> {
-    use tiff::decoder::DecodingResult;
-    use tiff::ColorType;
-    let mut dec = tiff::decoder::Decoder::new(r)?;
-    dec.seek_to_image(index).map_err(|_| Error::NoPage(index))?;
-    let (w, h) = dec.dimensions()?;
-    let color = dec.colortype()?;
-    let data = dec.read_image()?;
-    let bytes: Vec<u8> = match data {
-        DecodingResult::U8(v) => v,
-        DecodingResult::U16(v) => v.into_iter().map(|s| (s >> 8) as u8).collect(),
-        _ => return Err(Error::Unsupported(format!("{color:?}"))),
-    };
-    let n = w as usize * h as usize;
-    let mut rgba = Vec::with_capacity(n * 4);
-    match color {
-        ColorType::Gray(8 | 16) => bytes.iter().take(n).for_each(|&g| {
-            rgba.extend_from_slice(&[g, g, g, 255]);
-        }),
-        ColorType::GrayA(8 | 16) => bytes.chunks_exact(2).take(n).for_each(|p| {
-            rgba.extend_from_slice(&[p[0], p[0], p[0], p[1]]);
-        }),
-        ColorType::RGB(8 | 16) => bytes.chunks_exact(3).take(n).for_each(|p| {
-            rgba.extend_from_slice(&[p[0], p[1], p[2], 255]);
-        }),
-        ColorType::RGBA(8 | 16) => rgba.extend_from_slice(&bytes[..(n * 4).min(bytes.len())]),
-        // shortcut: 1-bit (bitonal CCITT) and palette TIFFs are not decoded yet.
-        other => return Err(Error::Unsupported(format!("{other:?}"))),
-    }
-    if rgba.len() != n * 4 {
-        return Err(Error::Unsupported(format!("{color:?} short data")));
-    }
-    Ok(Image {
-        width: w as usize,
-        height: h as usize,
-        rgba,
-    })
 }
 
 #[cfg(test)]
