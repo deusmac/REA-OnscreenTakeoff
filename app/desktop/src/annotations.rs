@@ -101,6 +101,8 @@ pub struct MarkupUi {
     link_page: Option<Id>,
     /// Region of the target page for new hot links; `None` fits the page.
     link_region: Option<[Point; 2]>,
+    /// Named view new links open, if one was picked as the target (OST-08-031).
+    link_view: Option<String>,
     /// The viewer area last painted, to capture the current view as a link target.
     view_rect: Cell<Option<Rect>>,
     note: Option<String>,
@@ -120,6 +122,7 @@ impl Default for MarkupUi {
             selected_link: None,
             link_page: None,
             link_region: None,
+            link_view: None,
             view_rect: Cell::new(None),
             note: None,
         }
@@ -224,6 +227,7 @@ impl MarkupUi {
                             target_page_id,
                             target: self.link_region,
                             color: LINK_COLOR,
+                            target_view: self.link_view.clone(),
                         });
                         self.selected_link = Some(id);
                         self.note = None;
@@ -493,9 +497,10 @@ impl MarkupUi {
     /// Hot link target picking and the selected link's actions. OST-08-036.
     fn link_section(&mut self, ui: &mut egui::Ui, doc: &mut Doc, viewer: &mut Viewer) {
         ui.label("Hot links (click follows with Select; Ctrl+click with any tool)");
-        let shown = match self.link_page {
-            Some(id) => links::page_name(doc, id),
-            None => "Choose target page".into(),
+        let shown = match (&self.link_view, self.link_page) {
+            (Some(v), _) => format!("View: {v}"),
+            (None, Some(id)) => links::page_name(doc, id),
+            (None, None) => "Choose target page or view".into(),
         };
         egui::ComboBox::from_id_salt("link_target")
             .selected_text(shown)
@@ -509,6 +514,21 @@ impl MarkupUi {
                     {
                         self.link_page = Some(p.id);
                         self.link_region = None;
+                        self.link_view = None;
+                    }
+                }
+                if !doc.markup.views.is_empty() {
+                    ui.separator();
+                }
+                for v in &doc.markup.views {
+                    let picked = self.link_view.as_deref() == Some(v.name.as_str());
+                    if ui
+                        .selectable_label(picked, format!("View: {}", v.name))
+                        .clicked()
+                    {
+                        self.link_page = Some(v.page_id);
+                        self.link_region = None;
+                        self.link_view = Some(v.name.clone());
                     }
                 }
             });
@@ -520,10 +540,13 @@ impl MarkupUi {
             if let (Some(p), Some(view)) = (doc.pages.get(viewer.page), self.view_rect.get()) {
                 self.link_page = Some(p.id);
                 self.link_region = Some(links::visible_region(viewer, view));
+                self.link_view = None;
             }
         }
         if self.link_page.is_some() {
-            ui.label(if self.link_region.is_some() {
+            ui.label(if self.link_view.is_some() {
+                "New links open the named view."
+            } else if self.link_region.is_some() {
                 "New links zoom to the captured region."
             } else {
                 "New links fit the whole target page."
@@ -538,19 +561,10 @@ impl MarkupUi {
                     doc.delete_link(id);
                     self.selected_link = None;
                 }
-                if let Some(target) = doc
-                    .markup
-                    .links
-                    .iter()
-                    .find(|l| l.id == id)
-                    .map(|l| (l.target_page_id, l.target))
-                {
+                if let Some(link) = doc.markup.links.iter().find(|l| l.id == id).cloned() {
                     if ui.button("Show target").clicked() {
-                        if let (Some(i), Some(view)) = (
-                            doc.pages.iter().position(|p| p.id == target.0),
-                            self.view_rect.get(),
-                        ) {
-                            links::show(viewer, doc, view, i, target.1);
+                        if let Some(view) = self.view_rect.get() {
+                            links::show_target(viewer, doc, view, &link);
                         }
                     }
                 }

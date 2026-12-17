@@ -60,10 +60,9 @@ pub struct NamedView {
 }
 
 /// A hot link: a box on one page that jumps to another page, optionally zoomed to a
-/// region of it. OST-08-036 to OST-08-038.
-// shortcut: a link targets a page and region directly instead of a named view
-// (OST-08-031), so deleting a view leaves links alone; point links at views when the
-// second View window (OST-08-033) arrives.
+/// region of it, or to a named view (OST-08-031). OST-08-036 to OST-08-038.
+/// A view link keeps the view's page in `target_page_id`, so it still opens that page
+/// after the view is deleted.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HotLink {
     pub id: u64,
@@ -79,6 +78,16 @@ pub struct HotLink {
     #[serde(default)]
     pub target: Option<[Point; 2]>,
     pub color: [u8; 3],
+    /// Name of the named view the link opens; it wins over `target` while the view
+    /// exists. Missing in links saved before view targets existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_view: Option<String>,
+}
+
+/// The named view a link opens, when it targets one that still exists. OST-08-031.
+pub fn link_view<'a>(link: &HotLink, views: &'a [NamedView]) -> Option<&'a NamedView> {
+    let name = link.target_view.as_deref()?;
+    views.iter().find(|v| v.name == name)
 }
 
 /// Everything above, saved together as one project extra.
@@ -297,6 +306,7 @@ mod tests {
             target_page_id: 9,
             target: None,
             color: [0, 0, 255],
+            target_view: None,
         }
     }
 
@@ -342,5 +352,36 @@ mod tests {
         let old = r#"{"annotations":[],"legend":{"visible":false,"positions":{}},"views":[]}"#;
         let back: Markup = serde_json::from_str(old).unwrap();
         assert!(back.links.is_empty());
+    }
+
+    /// OST-08-031, OST-08-036: a link to a named view survives a round trip, a link saved
+    /// before view targets existed reads with none, and a deleted view falls back to the
+    /// link's page.
+    #[test]
+    fn link_view_target_round_trip() {
+        let mut l = link(1, 3, pt(1.0, 2.0), pt(3.0, 4.0));
+        l.target_view = Some("Door schedule".into());
+        let json = serde_json::to_string(&l).unwrap();
+        assert!(json.contains("target_view"));
+        let back: HotLink = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, l);
+
+        let plain = serde_json::to_string(&link(2, 3, pt(0.0, 0.0), pt(1.0, 1.0))).unwrap();
+        assert!(
+            !plain.contains("target_view"),
+            "old readers see the same shape"
+        );
+        let old: HotLink = serde_json::from_str(&plain).unwrap();
+        assert_eq!(old.target_view, None);
+
+        let view = NamedView {
+            name: "Door schedule".into(),
+            page_id: 9,
+            zoom: 2.0,
+            offset: [5.0, 6.0],
+        };
+        assert_eq!(link_view(&l, std::slice::from_ref(&view)), Some(&view));
+        assert_eq!(link_view(&l, &[]), None);
+        assert_eq!(link_view(&old, std::slice::from_ref(&view)), None);
     }
 }

@@ -3,8 +3,9 @@
 //! Page coordinates are PDF points (1/72 in) with the origin at the top-left corner of the
 //! page as displayed. A render scale is output pixels per point.
 
+use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use pdfium_render::prelude::*;
 
@@ -47,16 +48,35 @@ pub struct PageText {
 
 /// One opened plan PDF. Pages are rendered on demand.
 ///
-/// Use Pdfium from one thread only: two threads opening or rendering at once crash it
-/// (seen about 1 run in 30), even with the `thread_safe` feature.
+/// Two threads opening or rendering at once crash Pdfium (seen about 1 run in 30), even
+/// with the `thread_safe` feature, so every call into it, closing a document included,
+/// holds one process-wide lock (`pdfium_lock`). A worker thread may open its own
+/// `PlanFile` of the same path and read it while the UI thread renders another; the calls
+/// take turns. A `PlanFile` itself stays on the thread that opened it.
 pub struct PlanFile {
-    doc: PdfDocument<'static>,
+    doc: ManuallyDrop<PdfDocument<'static>>,
     sizes: Vec<(f32, f32)>,
+}
+
+/// The lock every Pdfium call holds. A poisoned lock is still usable: the panic that
+/// poisoned it left no Pdfium call half done on this side.
+fn pdfium_lock() -> MutexGuard<'static, ()> {
+    static PDFIUM: Mutex<()> = Mutex::new(());
+    PDFIUM.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Drop for PlanFile {
+    fn drop(&mut self) {
+        let _lock = pdfium_lock();
+        // SAFETY: `doc` is never used again; this is the only place it is dropped.
+        unsafe { ManuallyDrop::drop(&mut self.doc) };
+    }
 }
 
 impl PlanFile {
     pub fn open(path: &Path) -> Result<Self, Error> {
-        let doc = engine()?.load_pdf_from_file(path, None)?;
+        let _lock = pdfium_lock();
+        let doc = ManuallyDrop::new(engine()?.load_pdf_from_file(path, None)?);
         let sizes = doc
             .pages()
             .iter()
@@ -94,6 +114,7 @@ impl PlanFile {
         height: i32,
     ) -> Result<Image, Error> {
         let (w, h) = self.page_size(index).ok_or(Error::NoPage(index))?;
+        let _lock = pdfium_lock();
         let page = self
             .doc
             .pages()
@@ -119,6 +140,7 @@ impl PlanFile {
     /// The page's text characters with their loose boxes. A scanned page has none.
     /// Kept thin on purpose: grouping into words and searching live in rea-core.
     pub fn page_text(&self, index: usize) -> Result<PageText, Error> {
+        let _lock = pdfium_lock();
         let page = self
             .doc
             .pages()

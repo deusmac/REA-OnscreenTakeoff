@@ -13,6 +13,12 @@ use rea_core::revisions::Similarity;
 use crate::doc::Doc;
 use crate::page_turn::PageTurn;
 
+mod render_cache;
+use render_cache::{Lru, RenderKey};
+
+/// Whole-page renders kept for quick page flips.
+const RECENT_PAGES: usize = 6;
+
 /// Longest side, in pixels, of the low-detail whole-page image shown while zooming and panning.
 const BASE_PX: f32 = 2048.0;
 /// The sharp image of the visible area is rendered once input has been quiet this long.
@@ -52,6 +58,8 @@ pub struct Viewer {
     /// What `overlay` was made from, so it is rebuilt only when that changes.
     overlay_key: Option<OverlayKey>,
     pub last_render_ms: u128,
+    /// Recent whole-page renders, so going back to a page shows it without rendering.
+    recent: Lru<RenderKey, egui::TextureHandle>,
 }
 
 /// The base page and alignment for an overlay compare composite.
@@ -140,6 +148,7 @@ impl Viewer {
             overlay: None,
             overlay_key: None,
             last_render_ms: 0,
+            recent: Lru::new(RECENT_PAGES),
         }
     }
 
@@ -257,12 +266,25 @@ impl Viewer {
             .as_ref()
             .is_none_or(|b| b.page != self.page || b.quarters != q)
         {
+            // shortcut: the whole-page render still runs on the UI thread (a cache miss
+            // blocks for its render time, see last_render_ms); only recent pages are
+            // instant. Move it to a worker that opens its own PlanSource (Pdfium calls
+            // take turns through the rea-pdf lock), shows the previous page with
+            // "Rendering..." meanwhile and fills this cache, when big sheets feel slow.
             let started = Instant::now();
             let scale = BASE_PX / size.x.max(size.y);
-            let img = self.files[fi].render_page_deskewed(file_page, scale, self.skew)?;
-            let img = crate::plan::turn(img, q);
+            let key = RenderKey::new(fi, file_page, scale, q, self.skew);
+            let tex = match self.recent.get(&key) {
+                Some(t) => t.clone(),
+                None => {
+                    let img = self.files[fi].render_page_deskewed(file_page, scale, self.skew)?;
+                    let t = Self::upload(ctx, "base", crate::plan::turn(img, q));
+                    self.recent.insert(key, t.clone());
+                    t
+                }
+            };
             self.base = Some(Shown {
-                tex: Self::upload(ctx, "base", img),
+                tex,
                 page: self.page,
                 quarters: q,
                 scale,

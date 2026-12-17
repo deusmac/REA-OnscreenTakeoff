@@ -1,6 +1,7 @@
 //! Find Text window (Ctrl+F): searches the text layer of every plan page, lists hits by
 //! page, jumps and zooms to a picked hit and highlights the hits on the shown page.
-//! Search logic lives in `rea_core::text_find`; PDF text comes through `plan.rs`.
+//! Search logic lives in `rea_core::text_find`; PDF text comes through `plan.rs`, read by
+//! a background worker (`find::worker`) with progress, cached per plan file.
 //! OST-01-056.
 
 use std::cell::Cell;
@@ -13,46 +14,21 @@ use crate::doc::Doc;
 use crate::links::{self, Nav};
 use crate::viewer::Viewer;
 
-/// Page text read once per opened project.
-// shortcut: reads every page on the first search, on the UI thread (Pdfium is single
-// threaded here); move to a worker with progress if large sets feel slow.
-struct TextCache {
-    runs: Vec<TextRun>,
-    /// Pages from raster plans, which have no text.
-    image_pages: usize,
-    /// PDF pages with no text layer (scans saved as PDF).
-    empty_pages: usize,
-    /// Pages whose plan file is missing or failed to read.
-    unread_pages: usize,
-    /// Project page count when read; pages added later (new revisions) trigger a re-read.
-    page_count: usize,
-}
+mod worker;
 
-fn read_text(doc: &Doc, viewer: &Viewer) -> TextCache {
-    let mut c = TextCache {
-        runs: Vec::new(),
-        image_pages: 0,
-        empty_pages: 0,
-        unread_pages: 0,
-        page_count: doc.pages.len(),
-    };
-    for (i, p) in doc.pages.iter().enumerate() {
-        let Some(plan) = viewer.plan_for(i) else {
-            c.unread_pages += 1;
-            continue;
-        };
-        match plan.page_words(p.file_page_index as usize) {
-            Ok(None) => c.image_pages += 1,
-            Ok(Some(words)) if words.is_empty() => c.empty_pages += 1,
-            Ok(Some(words)) => c.runs.extend(words.into_iter().map(|(text, rect)| TextRun {
-                page: i,
-                text,
-                rect,
-            })),
-            Err(_) => c.unread_pages += 1,
-        }
-    }
-    c
+use std::path::PathBuf;
+
+use worker::{Job, PageText, Run, TextKey, TextStore};
+
+/// Pages a search could not look in, by reason.
+#[derive(Default)]
+struct Skipped {
+    /// Pages from raster plans, which have no text.
+    image: usize,
+    /// PDF pages with no text layer (scans saved as PDF).
+    empty: usize,
+    /// Pages whose plan file is missing or failed to read.
+    unread: usize,
 }
 
 #[derive(Default)]
@@ -60,7 +36,11 @@ pub struct FindUi {
     pub open: bool,
     query: String,
     whole_word: bool,
-    cache: Option<TextCache>,
+    /// Page text read so far, per plan file; reused by later searches.
+    store: TextStore,
+    /// The search still reading pages in the background, if any.
+    run: Option<Run>,
+    skipped: Skipped,
     hits: Vec<TextHit>,
     picked: Option<usize>,
     focus: bool,
@@ -75,24 +55,96 @@ impl FindUi {
         self.focus = true;
     }
 
-    fn search(&mut self, doc: &Doc, viewer: &Viewer) {
-        if self
-            .cache
-            .as_ref()
-            .is_some_and(|c| c.page_count != doc.pages.len())
-        {
-            self.cache = None;
+    /// Starts a search: cached pages are searched at once, the rest are read by a worker
+    /// and searched as they arrive (see `poll`). Replacing `run` cancels an older search.
+    fn search(&mut self, ctx: &egui::Context, doc: &Doc, viewer: &Viewer) {
+        self.run = None;
+        self.hits.clear();
+        self.skipped = Skipped::default();
+        self.picked = None;
+        self.searched = true;
+        let mut jobs = Vec::new();
+        for (i, p) in doc.pages.iter().enumerate() {
+            if viewer.plan_for(i).is_none() {
+                self.skipped.unread += 1;
+                continue;
+            }
+            let key = TextKey {
+                path: PathBuf::from(&p.file_path),
+                file_page: p.file_page_index as usize,
+            };
+            if worker::is_image(&key.path) {
+                self.skipped.image += 1;
+            } else if let Some(text) = self.store.get(&key) {
+                let text = text.clone();
+                self.add_page(i, Some(&text));
+            } else {
+                jobs.push(Job { page: i, key });
+            }
         }
-        let cache = self.cache.get_or_insert_with(|| read_text(doc, viewer));
-        self.hits = find_text(
-            &cache.runs,
+        if !jobs.is_empty() {
+            self.run = Some(worker::spawn(jobs, ctx.clone()));
+        }
+    }
+
+    /// Takes in the pages the worker has finished since the last frame.
+    fn poll(&mut self) {
+        let Some(run) = &mut self.run else {
+            return;
+        };
+        let done: Vec<_> = run.rx.try_iter().collect();
+        run.progress.done += done.len();
+        let finished = run.progress.finished();
+        for d in done {
+            if let Some(text) = &d.text {
+                self.store.insert(d.key, text.clone());
+            }
+            self.add_page(d.page, d.text.as_ref());
+        }
+        if finished {
+            self.run = None;
+        }
+    }
+
+    /// Counts or searches one page's text and files its hits in page order.
+    fn add_page(&mut self, page: usize, text: Option<&PageText>) {
+        let words = match text {
+            None => {
+                self.skipped.unread += 1;
+                return;
+            }
+            Some(PageText::Image) => {
+                self.skipped.image += 1;
+                return;
+            }
+            Some(PageText::Empty) => {
+                self.skipped.empty += 1;
+                return;
+            }
+            Some(PageText::Words(w)) => w,
+        };
+        let runs: Vec<TextRun> = words
+            .iter()
+            .map(|(text, rect)| TextRun {
+                page,
+                text: text.clone(),
+                rect: *rect,
+            })
+            .collect();
+        let found = find_text(
+            &runs,
             &self.query,
             FindOptions {
                 whole_word: self.whole_word,
             },
         );
-        self.picked = None;
-        self.searched = true;
+        let at = self.hits.partition_point(|h| h.page <= page);
+        if let Some(p) = &mut self.picked {
+            if *p >= at {
+                *p += found.len();
+            }
+        }
+        self.hits.splice(at..at, found);
     }
 
     fn jump(&mut self, i: usize, doc: &Doc, viewer: &mut Viewer, nav: &mut Nav) {
@@ -118,6 +170,7 @@ impl FindUi {
 
     /// The Find Text window.
     pub fn window(&mut self, ctx: &egui::Context, doc: &Doc, viewer: &mut Viewer, nav: &mut Nav) {
+        self.poll();
         if !self.open {
             return;
         }
@@ -142,29 +195,36 @@ impl FindUi {
                     .changed()
                     && self.searched;
                 if run {
-                    self.search(doc, viewer);
+                    self.search(ctx, doc, viewer);
                 }
-                if let Some(c) = &self.cache {
-                    if c.image_pages > 0 {
-                        ui.label(format!(
-                            "{} page(s) are images (TIFF, PNG, JPEG) and have no text to search.",
-                            c.image_pages
-                        ));
-                    }
-                    if c.empty_pages > 0 {
-                        ui.label(format!(
-                            "{} PDF page(s) have no text layer (scanned sheets).",
-                            c.empty_pages
-                        ));
-                    }
-                    if c.unread_pages > 0 {
-                        ui.label(format!(
-                            "{} page(s) could not be read (plan file missing).",
-                            c.unread_pages
-                        ));
-                    }
+                if let Some(l) = self.run.as_ref().and_then(|r| r.progress.label()) {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(l);
+                    });
                 }
-                if self.searched {
+                let c = &self.skipped;
+                if c.image > 0 {
+                    ui.label(format!(
+                        "{} page(s) are images (TIFF, PNG, JPEG) and have no text to search.",
+                        c.image
+                    ));
+                }
+                if c.empty > 0 {
+                    ui.label(format!(
+                        "{} PDF page(s) have no text layer (scanned sheets).",
+                        c.empty
+                    ));
+                }
+                if c.unread > 0 {
+                    ui.label(format!(
+                        "{} page(s) could not be read (plan file missing).",
+                        c.unread
+                    ));
+                }
+                if self.searched && self.run.is_some() {
+                    ui.label(format!("{} match(es) so far.", self.hits.len()));
+                } else if self.searched {
                     ui.label(match self.hits.len() {
                         0 => "No matches.".to_string(),
                         1 => "1 match.".to_string(),

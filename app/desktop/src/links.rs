@@ -3,7 +3,7 @@
 //! `rea_core::nav_history`. OST-08-036 to OST-08-038.
 
 use eframe::egui::{self, Color32, Rect, Stroke, Vec2};
-use rea_core::annotations::{link_at, HotLink};
+use rea_core::annotations::{link_at, link_view, HotLink};
 use rea_core::model::{Id, Point};
 use rea_core::nav_history::NavHistory;
 
@@ -95,6 +95,40 @@ pub fn page_name(doc: &Doc, page_id: Id) -> String {
     }
 }
 
+/// Where following a link goes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LinkTarget {
+    /// A named view's page, zoom and pan. OST-08-031.
+    View(Place),
+    /// A project page, zoomed to a region or fit whole.
+    Page(usize, Option<[Point; 2]>),
+}
+
+/// Resolves a link: its named view while that view and its page exist, else its page.
+/// `None` when the target page is gone.
+pub fn link_target(doc: &Doc, link: &HotLink) -> Option<LinkTarget> {
+    if let Some(v) = link_view(link, &doc.markup.views) {
+        if doc.pages.iter().any(|p| p.id == v.page_id) {
+            return Some(LinkTarget::View(Place {
+                page_id: v.page_id,
+                zoom: v.zoom,
+                offset: Vec2::from(v.offset),
+            }));
+        }
+    }
+    let i = doc.pages.iter().position(|p| p.id == link.target_page_id)?;
+    Some(LinkTarget::Page(i, link.target))
+}
+
+/// Opens a link's target without recording history (the Markup window's Show target).
+pub fn show_target(viewer: &mut Viewer, doc: &Doc, view: Rect, link: &HotLink) {
+    match link_target(doc, link) {
+        Some(LinkTarget::View(place)) => Nav::restore(doc, viewer, place),
+        Some(LinkTarget::Page(i, region)) => show(viewer, doc, view, i, region),
+        None => {}
+    }
+}
+
 /// Link following and the Back and Forward history.
 #[derive(Default)]
 pub struct Nav {
@@ -123,15 +157,15 @@ impl Nav {
 
     /// Jumps to a link's target, remembering where it came from. OST-08-036.
     pub fn follow(&mut self, doc: &Doc, viewer: &mut Viewer, view: Rect, link: &HotLink) {
-        let Some(target) = doc.pages.iter().position(|p| p.id == link.target_page_id) else {
+        if link_target(doc, link).is_none() {
             self.note = Some("This hot link's target page no longer exists.".into());
             return;
-        };
+        }
         if let Some(from) = Self::here(doc, viewer) {
             self.history.jumped_from(from);
         }
         self.note = None;
-        show(viewer, doc, view, target, link.target);
+        show_target(viewer, doc, view, link);
     }
 
     /// Goes back to where the last jump started. Returns false when there is none.
@@ -200,7 +234,7 @@ impl Nav {
         if let Some(h) = resp.hover_pos() {
             if let Some(l) = link_at(&doc.markup.links, page.id, viewer.to_page(view, h), tol) {
                 ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                let name = page_name(doc, l.target_page_id);
+                let name = link_label(doc, l);
                 resp.clone().on_hover_text(format!("Hot link to {name}"));
             }
         }
@@ -217,6 +251,17 @@ impl Nav {
         self.follow(doc, viewer, view, &link);
         true
     }
+}
+
+/// What a link opens, for its box and tooltip: the view name, or the sheet.
+fn link_label(doc: &Doc, l: &HotLink) -> String {
+    let mut name = page_name(doc, l.target_page_id);
+    match link_view(l, &doc.markup.views) {
+        Some(v) => name = format!("{} ({name})", v.name),
+        None if l.target.is_some() => name.push_str(" (detail)"),
+        None => {}
+    }
+    name
 }
 
 /// Draws the page's hot link boxes: a tinted box with the target sheet in its corner.
@@ -239,10 +284,7 @@ pub fn paint_links(
         let r = Rect::from_two_pos(viewer.to_screen(view, l.a), viewer.to_screen(view, l.b));
         painter.rect_filled(r, 3.0, col.gamma_multiply(0.15));
         painter.rect_stroke(r, 3.0, Stroke::new(2.0, col), egui::StrokeKind::Middle);
-        let mut name = page_name(doc, l.target_page_id);
-        if l.target.is_some() {
-            name.push_str(" (detail)");
-        }
+        let name = link_label(doc, l);
         painter.text(
             r.left_top() + Vec2::new(3.0, -2.0),
             egui::Align2::LEFT_BOTTOM,
@@ -266,6 +308,7 @@ mod tests {
             b: pt(20.0, 20.0),
             target_page_id,
             target: Some([pt(100.0, 100.0), pt(200.0, 150.0)]),
+            target_view: None,
             color: LINK_COLOR,
         }
     }
@@ -320,5 +363,33 @@ mod tests {
         let r = crate::project::open_reaproj(&path).unwrap();
         assert_eq!(r.markup.links, d.markup.links);
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// OST-08-031: a link to a named view opens the view; once the view is deleted it
+    /// falls back to the link's page and region; a link to a deleted page goes nowhere.
+    #[test]
+    fn view_links_open_the_view_or_fall_back() {
+        let mut d = filled();
+        let page = d.pages[0].id;
+        d.save_view(rea_core::annotations::NamedView {
+            name: "Detail 4".into(),
+            page_id: page,
+            zoom: 3.0,
+            offset: [10.0, 20.0],
+        });
+        let mut l = link(page, page);
+        l.target_view = Some("Detail 4".into());
+        assert_eq!(
+            link_target(&d, &l),
+            Some(LinkTarget::View(Place {
+                page_id: page,
+                zoom: 3.0,
+                offset: Vec2::new(10.0, 20.0),
+            }))
+        );
+        assert!(link_label(&d, &l).starts_with("Detail 4 ("));
+        d.delete_view("Detail 4");
+        assert_eq!(link_target(&d, &l), Some(LinkTarget::Page(0, l.target)));
+        assert_eq!(link_target(&d, &link(page, 999_999)), None);
     }
 }
