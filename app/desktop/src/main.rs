@@ -545,6 +545,10 @@ impl eframe::App for App {
                     };
                     ui.separator();
                     ui.label(tool);
+                    if let Some(s) = o.tools.snap_text(&o.doc) {
+                        ui.separator();
+                        ui.label(s);
+                    }
                     if let Some(r) = &o.tools.running_text {
                         ui.separator();
                         ui.strong(r);

@@ -4,6 +4,7 @@
 
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
 use rea_core::model::{ConditionStyle, Geometry, Id, Point};
+use rea_core::snap::{snap_point, DEFAULT_SHIFT_SNAP_DEGREES, DEFAULT_SNAP_DEGREES};
 use rea_core::units::format_feet_inches;
 
 use crate::doc::Doc;
@@ -42,6 +43,13 @@ pub struct Tools {
     pub calibrated: Option<(Point, Point)>,
     /// Running length or area of the shape in progress, for the status bar.
     pub running_text: Option<String>,
+    /// Snap angle in degrees with Shift up and with Shift held; 0 is free (OST-19-006).
+    // shortcut: fixed at the OST mouse defaults (15 and 0), no Options dialog yet; make them
+    // editable when the program options window is built.
+    pub snap_degrees: f64,
+    pub snap_degrees_shift: f64,
+    /// Shift held this frame.
+    shift: bool,
 }
 
 impl Default for Tools {
@@ -54,6 +62,9 @@ impl Default for Tools {
             message: None,
             calibrated: None,
             running_text: None,
+            snap_degrees: DEFAULT_SNAP_DEGREES,
+            snap_degrees_shift: DEFAULT_SHIFT_SNAP_DEGREES,
+            shift: false,
         }
     }
 }
@@ -81,6 +92,37 @@ impl Tools {
             Tool::Draw(id) => doc.condition(id).map(|c| (id, c.style)),
             _ => None,
         }
+    }
+
+    /// Snap angle in force this frame, in degrees (OST-06-072, OST-19-006).
+    fn snap_degrees_now(&self) -> f64 {
+        if self.shift {
+            self.snap_degrees_shift
+        } else {
+            self.snap_degrees
+        }
+    }
+
+    /// Where the next vertex goes for a cursor at `p` (OST-06-072, OST-06-087).
+    fn constrain(&self, doc: &Doc, p: Point) -> Point {
+        let style = self.drawing(doc).map(|d| d.1);
+        next_vertex(&self.points, style, p, self.snap_degrees_now())
+    }
+
+    /// Status bar hint on the snap angle while a linear or area takeoff is drawn.
+    pub fn snap_text(&self, doc: &Doc) -> Option<String> {
+        match self.drawing(doc)?.1 {
+            ConditionStyle::Linear | ConditionStyle::Area => {}
+            ConditionStyle::Count => return None,
+        }
+        let deg = self.snap_degrees_now();
+        Some(if deg == 0.0 {
+            "Angle free".to_string()
+        } else if self.shift {
+            format!("Snap {deg} deg")
+        } else {
+            format!("Snap {deg} deg, hold Shift for free angle")
+        })
     }
 
     /// Ends the shape in progress and stores it.
@@ -115,6 +157,7 @@ impl Tools {
         keys: Keys,
     ) {
         let page = viewer.page;
+        self.shift = resp.ctx.input(|i| i.modifiers.shift);
         let tol = HIT_PX / viewer.zoom as f64;
         let at = |p: Pos2| viewer.to_page(view, p);
         let click = resp
@@ -134,6 +177,7 @@ impl Tools {
                 if double {
                     self.finish(doc, page);
                 } else if let Some(p) = click {
+                    let p = self.constrain(doc, p);
                     self.message = None;
                     if let Err(e) = doc.can_draw(page) {
                         self.message = Some(e);
@@ -244,7 +288,9 @@ impl Tools {
             .iter()
             .map(|p| viewer.to_screen(view, *p))
             .collect();
-        line.extend(hover);
+        line.extend(
+            hover.map(|h| viewer.to_screen(view, self.constrain(doc, viewer.to_page(view, h)))),
+        );
         let closing =
             matches!(self.drawing(doc), Some((_, ConditionStyle::Area))) && line.len() > 2;
         if closing {
@@ -265,7 +311,7 @@ impl Tools {
             return None;
         }
         let mut pts = self.points.clone();
-        pts.extend(hover);
+        pts.extend(hover.map(|h| self.constrain(doc, h)));
         let scale = doc
             .pages
             .get(page)?
@@ -299,5 +345,69 @@ impl Tools {
             },
             _ => None,
         }
+    }
+}
+
+/// The next vertex of a linear or area takeoff: `p` turned about the last vertex to the
+/// nearest multiple of `snap_degrees`, keeping its distance (OST-06-072 linear, OST-06-087
+/// area, OST-19-006 values). The first vertex, counts and a bad snap value leave `p` as is.
+fn next_vertex(
+    points: &[Point],
+    style: Option<ConditionStyle>,
+    p: Point,
+    snap_degrees: f64,
+) -> Point {
+    match (points.last(), style) {
+        (Some(last), Some(ConditionStyle::Linear | ConditionStyle::Area)) => {
+            snap_point(*last, p, snap_degrees).unwrap_or(p)
+        }
+        _ => p,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pt(x: f64, y: f64) -> Point {
+        Point { x, y }
+    }
+
+    // OST-06-072: the next linear segment snaps to 15 degrees about the last vertex.
+    #[test]
+    fn linear_and_area_snap_about_the_last_vertex() {
+        let pts = [pt(0.0, 0.0), pt(10.0, 0.0)];
+        // From (10, 0), 7 degrees off horizontal snaps back to horizontal.
+        let cursor = pt(
+            10.0 + 7f64.to_radians().cos() * 20.0,
+            7f64.to_radians().sin() * 20.0,
+        );
+        for style in [ConditionStyle::Linear, ConditionStyle::Area] {
+            let p = next_vertex(&pts, Some(style), cursor, DEFAULT_SNAP_DEGREES);
+            assert!((p.x - 30.0).abs() < 1e-9 && p.y == 0.0, "{style:?}");
+        }
+    }
+
+    // OST-06-072, OST-19-006: Shift held uses 0, free; the first click and counts never snap.
+    #[test]
+    fn free_first_point_and_counts_are_not_moved() {
+        let cursor = pt(3.0, 1.0);
+        let pts = [pt(0.0, 0.0)];
+        let lin = Some(ConditionStyle::Linear);
+        assert_eq!(
+            next_vertex(&pts, lin, cursor, DEFAULT_SHIFT_SNAP_DEGREES),
+            cursor
+        );
+        assert_eq!(next_vertex(&[], lin, cursor, DEFAULT_SNAP_DEGREES), cursor);
+        let count = Some(ConditionStyle::Count);
+        assert_eq!(
+            next_vertex(&pts, count, cursor, DEFAULT_SNAP_DEGREES),
+            cursor
+        );
+        assert_eq!(
+            next_vertex(&pts, None, cursor, DEFAULT_SNAP_DEGREES),
+            cursor
+        );
+        assert_eq!(next_vertex(&pts, lin, cursor, f64::NAN), cursor);
     }
 }

@@ -72,7 +72,8 @@ cargo run --release -p rea-ost --example scan -- <folder>   # same for rea-quick
 - There is no server and no port. The only stale process is a running `rea-desktop.exe`: close it before
   `run.bat`, since the exe is overwritten on build. Rust changes always need a rebuild; there is no hot reload.
 - App controls: left mouse draws with the armed condition (double-click or Enter finishes, Esc cancels,
-  Backspace undoes a point), V or Esc selects, Delete removes, drag a vertex to move, right or middle drag
+  Backspace undoes a point; the next linear or area segment snaps to 15 degree steps, hold Shift
+  for a free angle), V or Esc selects, Delete removes, drag a vertex to move, right or middle drag
   and wheel pan, Ctrl+wheel zoom, Ctrl+Z/Ctrl+Y, Ctrl+S, Ctrl+N new from PDF, Ctrl+O open.
 - No CI workflows exist. Packaging and deploy: none (UNVERIFIED: no installer; `run.bat` is the launcher).
 
