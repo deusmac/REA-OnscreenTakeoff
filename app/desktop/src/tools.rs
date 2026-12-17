@@ -177,7 +177,7 @@ impl Tools {
     }
 
     /// Closes the zone outline in progress and hands it to the naming prompt. The ring is
-    /// checked (convex, no overlap) when the zone is added.
+    /// checked (simple, no overlap) when the zone is added.
     fn finish_zone(&mut self, doc: &Doc, page: usize) {
         if self.points.is_empty() {
             return;
@@ -928,12 +928,18 @@ pub fn paint_zones(painter: &egui::Painter, viewer: &Viewer, view: Rect, doc: &D
             4.0,
         ));
         let n = (ring.len() - 1) as f32;
-        let center = ring[..ring.len() - 1]
-            .iter()
-            .fold(Vec2::ZERO, |a, p| a + p.to_vec2())
-            / n;
+        let tuples: Vec<(f64, f64)> = z.ring.iter().map(|p| (p.x, p.y)).collect();
+        // Inside the outline even for an L or U zone; vertex average as a fallback.
+        let center = match rea_core::zones::label_point(&tuples) {
+            Some((x, y)) => viewer.to_screen(view, Point { x, y }),
+            None => (ring[..ring.len() - 1]
+                .iter()
+                .fold(Vec2::ZERO, |a, p| a + p.to_vec2())
+                / n)
+                .to_pos2(),
+        };
         painter.text(
-            center.to_pos2(),
+            center,
             egui::Align2::CENTER_CENTER,
             &z.name,
             egui::FontId::proportional(14.0),

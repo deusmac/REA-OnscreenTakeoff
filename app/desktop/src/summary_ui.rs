@@ -139,7 +139,7 @@ impl SummaryUi {
     }
 
     /// Asks for the name of a zone just drawn (default "Zone N") and adds it. A ring that
-    /// `Doc::add_zone` refuses (concave, overlapping) puts the reason in the status bar.
+    /// `Doc::add_zone` refuses (crossing itself, overlapping) puts the reason in the status bar.
     pub fn zone_dialog(&mut self, ctx: &egui::Context, doc: &mut Doc, tools: &mut Tools) {
         if let Some((page, ring)) = tools.zone_drawn.take() {
             self.naming = Some((page, ring, doc.next_zone_name()));
