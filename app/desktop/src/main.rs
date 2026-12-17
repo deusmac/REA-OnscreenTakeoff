@@ -16,6 +16,8 @@ mod links;
 mod masters;
 mod masters_ui;
 mod os_print;
+mod packages;
+mod packages_ui;
 mod page_deskew;
 mod page_turn;
 mod plan;
@@ -121,6 +123,7 @@ struct App {
     bid: bid_ui::BidUi,
     print: print_ui::PrintUi,
     masters: masters_ui::MastersUi,
+    packages: packages_ui::PackagesUi,
 }
 
 fn model_scale(s: cs::Scale) -> Scale {
@@ -597,6 +600,10 @@ impl eframe::App for App {
                 self.save(false);
             }
             if let Some(o) = &mut self.open {
+                if undo || redo {
+                    // A Bid window edit still being typed becomes its own step first.
+                    self.bid.sync(&mut o.doc, true);
+                }
                 if undo {
                     o.doc.undo();
                 }
@@ -650,6 +657,30 @@ impl eframe::App for App {
                         ui.close();
                         self.masters.open = true;
                     }
+                    ui.add_enabled_ui(self.open.is_some(), |ui| {
+                        ui.menu_button("Packages", |ui| {
+                            if ui
+                                .button("Save selected conditions as package...")
+                                .clicked()
+                            {
+                                ui.close();
+                                let cur = self.open.as_ref().and_then(|o| o.conds.current);
+                                self.packages.start_save(cur);
+                            }
+                            if ui.button("Insert package...").clicked() {
+                                ui.close();
+                                let r = self
+                                    .open
+                                    .as_mut()
+                                    .and_then(|o| packages_ui::PackagesUi::insert(&mut o.doc));
+                                match r {
+                                    Some(Ok(info)) => (self.info, self.error) = (Some(info), None),
+                                    Some(Err(e)) => self.error = Some(e),
+                                    None => {}
+                                }
+                            }
+                        });
+                    });
                     ui.separator();
                     if ui.button("Exit").clicked() {
                         ui.close();
@@ -668,12 +699,14 @@ impl eframe::App for App {
                             .add_enabled(o.doc.can_undo(), egui::Button::new("Undo  Ctrl+Z"))
                             .clicked()
                         {
+                            self.bid.sync(&mut o.doc, true);
                             o.doc.undo();
                         }
                         if ui
                             .add_enabled(o.doc.can_redo(), egui::Button::new("Redo  Ctrl+Y"))
                             .clicked()
                         {
+                            self.bid.sync(&mut o.doc, true);
                             o.doc.redo();
                         }
                         ui.separator();
@@ -849,6 +882,15 @@ impl eframe::App for App {
             }
         }
 
+        // A Bid window edit is one undo step once no field has focus and nothing is dragged.
+        let idle = ctx.memory(|m| m.focused().is_none()) && ctx.dragged_id().is_none();
+        match &mut self.open {
+            Some(o) => self.bid.sync(&mut o.doc, idle),
+            None => {
+                self.bid.take_changed();
+                self.bid.take_commit(true);
+            }
+        }
         if let Some(msg) = self.bid.show(&ctx, self.open.as_ref().map(|o| &o.doc)) {
             match msg {
                 Ok(info) => {
@@ -858,10 +900,17 @@ impl eframe::App for App {
                 Err(e) => self.error = Some(e),
             }
         }
-        if self.bid.take_changed() {
-            if let Some(o) = &mut self.open {
-                o.doc.estimate = self.bid.estimate().cloned();
-                o.doc.touch();
+        match &mut self.open {
+            Some(o) => self.bid.sync(&mut o.doc, idle),
+            None => {
+                self.bid.take_changed();
+                self.bid.take_commit(true);
+            }
+        }
+        if let Some(msg) = self.packages.show(&ctx, self.open.as_ref().map(|o| &o.doc)) {
+            match msg {
+                Ok(info) => (self.info, self.error) = (Some(info), None),
+                Err(e) => self.error = Some(e),
             }
         }
         if let Some(r) = self

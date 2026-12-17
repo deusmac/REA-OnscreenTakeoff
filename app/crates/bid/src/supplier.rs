@@ -12,7 +12,8 @@ use std::path::Path;
 use rea_export::{write_book, Book, Cell, Sheet};
 use serde::{Deserialize, Serialize};
 
-use crate::estimate::{Estimate, MaterialPrice};
+use crate::estimate::{Charge, Estimate, MaterialPrice};
+use crate::markup::Category;
 use crate::materials::{whole_containers, MaterialRef};
 use crate::qty::Uom;
 use crate::BidError;
@@ -376,15 +377,26 @@ pub struct PriceChange {
     pub after: f64,
 }
 
+/// Description start of the other-cost row that carries a supplier's freight. Each apply
+/// replaces every row starting with this or [`TAX_ROW`].
+pub const FREIGHT_ROW: &str = "Supplier freight: ";
+/// Description start of the other-cost row that carries a supplier's sales tax.
+pub const TAX_ROW: &str = "Supplier sales tax: ";
+
 /// What applying quotes did.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ApplyReport {
     pub changes: Vec<PriceChange>,
     /// Request lines left at their old price because the choice had no price for them.
     pub unpriced: Vec<MaterialRef>,
-    /// Freight and tax of the chosen quote(s), not put on the estimate.
+    /// Freight of the supplier(s) used, posted as other-cost rows.
     pub freight: f64,
+    /// Sales tax on the material taken from each supplier used.
     pub tax: f64,
+    /// Part of `tax` not posted because the section already taxes material.
+    pub tax_left_to_section: f64,
+    /// The other-cost rows posted, one line each.
+    pub posted: Vec<String>,
     pub bid_before: f64,
     pub bid_after: f64,
 }
@@ -408,10 +420,11 @@ impl ApplyReport {
         for m in &self.unpriced {
             v.push(format!("{m}: not quoted, price kept"));
         }
-        if self.freight != 0.0 || self.tax != 0.0 {
+        v.extend(self.posted.iter().map(|p| format!("Posted other cost {p}")));
+        if self.tax_left_to_section != 0.0 {
             v.push(format!(
-                "Freight {:.2} and tax {:.2} are not on the estimate; add them as an other cost or section tax.",
-                self.freight, self.tax
+                "Quote tax {:.2} not posted: the section's material sales tax already covers it.",
+                self.tax_left_to_section
             ));
         }
         v.push(format!(
@@ -427,10 +440,13 @@ impl ApplyReport {
 
 /// Puts quoted unit prices on the estimate's items (or their sizes and styles), keeping
 /// each item's price form (per unit, per 100, per container). Only materials on the
-/// request list change. Nothing changes on error.
+/// request list change. Freight and sales tax of each supplier used are posted as other-cost
+/// rows (at cost, in the section of that supplier's first material; section markups then
+/// apply as to any other cost) replacing rows an earlier apply posted. Low price per item
+/// posts each supplier's flat freight and the tax on the material taken from it. Tax is
+/// not posted where that section already has a material sales tax. Nothing changes on
+/// error.
 pub fn apply_quotes(est: &mut Estimate, choice: ApplyChoice) -> Result<ApplyReport, BidError> {
-    // shortcut: freight and tax are reported, not posted; post them as an other cost row
-    // when JC wants the estimate to carry them.
     let cmp = compare(est)?;
     if let ApplyChoice::Supplier(i) = choice {
         if i >= est.quotes.quotes.len() {
@@ -444,6 +460,9 @@ pub fn apply_quotes(est: &mut Estimate, choice: ApplyChoice) -> Result<ApplyRepo
         ..Default::default()
     };
     let mut used = vec![false; est.quotes.quotes.len()];
+    // Per supplier: material taken from it and the section of its first material.
+    let mut taken = vec![0.0; est.quotes.quotes.len()];
+    let mut section: Vec<Option<String>> = vec![None; est.quotes.quotes.len()];
     for row in &cmp.rows {
         let pick = match choice {
             ApplyChoice::Supplier(i) => row.prices[i].map(|p| (i, p)),
@@ -455,6 +474,8 @@ pub fn apply_quotes(est: &mut Estimate, choice: ApplyChoice) -> Result<ApplyRepo
             continue;
         };
         used[si] = true;
+        taken[si] += row.line.qty * unit;
+        section[si].get_or_insert_with(|| row.line.group.clone());
         let old = current_price(&next, &r);
         let new = with_unit(old, unit);
         if old == Some(new) {
@@ -486,10 +507,47 @@ pub fn apply_quotes(est: &mut Estimate, choice: ApplyChoice) -> Result<ApplyRepo
             after: unit,
         });
     }
-    for (i, t) in cmp.totals.iter().enumerate() {
-        if used[i] {
-            report.freight += t.freight;
-            report.tax += t.tax;
+    next.other
+        .retain(|c| !c.description.starts_with(FREIGHT_ROW) && !c.description.starts_with(TAX_ROW));
+    for (i, q) in est.quotes.quotes.iter().enumerate() {
+        if !used[i] {
+            continue;
+        }
+        let sec = section[i].clone().unwrap_or_default();
+        let tax = taken[i] * q.tax_pct / 100.0;
+        report.freight += q.freight;
+        report.tax += tax;
+        let section_taxes = next
+            .sections
+            .iter()
+            .any(|m| m.section == sec && m.tax_pct.get(Category::Material) != 0.0);
+        let mut post = |description: String, amount: f64| {
+            report
+                .posted
+                .push(format!("{description}  {amount:.2} ({sec})"));
+            next.other.push(Charge {
+                description,
+                section: sec.clone(),
+                qty: 1.0,
+                rate: amount,
+                labor_rate: 0.0,
+            });
+        };
+        if q.freight != 0.0 {
+            post(format!("{FREIGHT_ROW}{}", q.supplier), q.freight);
+        }
+        if tax != 0.0 {
+            if section_taxes {
+                report.tax_left_to_section += tax;
+            } else {
+                post(
+                    format!(
+                        "{TAX_ROW}{} ({}% on {:.2})",
+                        q.supplier, q.tax_pct, taken[i]
+                    ),
+                    tax,
+                );
+            }
         }
     }
     report.bid_after = next.price()?.bid_total;
@@ -708,6 +766,80 @@ mod tests {
         let again = apply_quotes(&mut e, ApplyChoice::Supplier(0)).unwrap();
         assert!(again.changes.is_empty());
         close(again.bid_before, again.bid_after);
+    }
+
+    /// No section or additional markups, so a posted other cost moves the bid by itself.
+    fn quoted_at_cost() -> Estimate {
+        let mut e = quoted();
+        e.sections.clear();
+        e.additional.clear();
+        e
+    }
+
+    #[test]
+    fn freight_and_tax_post_as_other_cost() {
+        let mut bare = quoted_at_cost();
+        for q in &mut bare.quotes.quotes {
+            q.freight = 0.0;
+            q.tax_pct = 0.0;
+        }
+        let r0 = apply_quotes(&mut bare, ApplyChoice::Supplier(0)).unwrap();
+        assert!(r0.posted.is_empty());
+        let mut e = quoted_at_cost();
+        let r = apply_quotes(&mut e, ApplyChoice::Supplier(0)).unwrap();
+        let a_mat = compare(&e).unwrap().totals[0].material;
+        close(r.freight, 50.0);
+        close(r.tax, a_mat * 0.1);
+        assert_eq!(r.posted.len(), 2);
+        close(r.bid_after - r0.bid_after, r.freight + r.tax);
+        assert!(e
+            .other
+            .iter()
+            .any(|c| c.description == "Supplier freight: Supplier A"));
+        // Applying again replaces the rows instead of adding a second set.
+        let again = apply_quotes(&mut e, ApplyChoice::Supplier(0)).unwrap();
+        close(again.bid_after, r.bid_after);
+        assert_eq!(e.other.len(), bare.other.len() + 2);
+    }
+
+    #[test]
+    fn low_per_item_posts_each_suppliers_share() {
+        let mut bare = quoted_at_cost();
+        for q in &mut bare.quotes.quotes {
+            q.freight = 0.0;
+            q.tax_pct = 0.0;
+        }
+        let r0 = apply_quotes(&mut bare, ApplyChoice::LowPerItem).unwrap();
+        let mut e = quoted_at_cost();
+        e.quotes.quotes[1].freight = 20.0;
+        e.quotes.quotes[1].tax_pct = 5.0;
+        let c = compare(&e).unwrap();
+        let mut share = [0.0, 0.0];
+        for row in &c.rows {
+            let i = row.low.unwrap();
+            share[i] += row.line.qty * row.prices[i].unwrap();
+        }
+        let r = apply_quotes(&mut e, ApplyChoice::LowPerItem).unwrap();
+        close(r.freight, 70.0);
+        close(r.tax, share[0] * 0.1 + share[1] * 0.05);
+        close(r.bid_after - r0.bid_after, r.freight + r.tax);
+    }
+
+    #[test]
+    fn section_sales_tax_is_not_doubled() {
+        let mut e = quoted_at_cost();
+        let sec = request_list(&e, RequestGroup::Section).unwrap()[0]
+            .group
+            .clone();
+        e.sections.push(crate::markup::SectionMarkup {
+            section: sec,
+            tax_pct: crate::markup::PerCategory::uniform(7.0),
+            ..Default::default()
+        });
+        let r = apply_quotes(&mut e, ApplyChoice::Supplier(0)).unwrap();
+        close(r.tax_left_to_section, r.tax);
+        assert_eq!(r.posted.len(), 1);
+        assert!(r.lines().iter().any(|l| l.contains("not posted")));
     }
 
     #[test]
