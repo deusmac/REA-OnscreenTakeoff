@@ -31,17 +31,19 @@ impl Doc {
         Ok(r)
     }
 
-    /// Brings the master's bid library into the project's estimate (outside undo history,
-    /// like every Bid window edit). `None` when the master has no bid library.
+    /// Brings the master's bid library into the project's estimate (undoable). `None` when
+    /// the master has no bid library.
     pub fn import_master_library(&mut self, master: &Master) -> Option<LibraryReport> {
         let name = self.project.name.clone();
+        let before = self.estimate.clone();
         let r = masters::import_library(&mut self.estimate, master, &name)?;
-        self.touch();
+        let after = std::mem::replace(&mut self.estimate, before);
+        self.set_estimate(after);
         Some(r)
     }
 
     /// A project with no conditions and no estimate takes every master condition (numbers
-    /// kept) and a copy of the master's bid library. Undoable for the conditions.
+    /// kept) and a copy of the master's bid library. Undoable.
     pub fn start_from_master(&mut self, master: &Master) -> Result<String, String> {
         if !self.conditions.is_empty() || self.estimate.is_some() {
             return Err("Start from master needs a project with no conditions and no bid.".into());

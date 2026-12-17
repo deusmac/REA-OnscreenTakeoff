@@ -160,6 +160,10 @@ pub struct BidUi {
     modified: bool,
     /// Changed since the App last copied the estimate into the project.
     changed: bool,
+    /// The estimate as of the last undo step; edits since then are one pending step.
+    base: Option<Estimate>,
+    /// Edited since `base` was taken.
+    dirty: bool,
     edit: EditState,
     qbp_mode: QbpMode,
     /// Report of the last QuickBid import, shown until the next one.
@@ -175,6 +179,8 @@ impl BidUi {
 
     /// Shows the estimate of a project just opened (or none), replacing what was open.
     pub fn adopt(&mut self, est: Option<Estimate>) {
+        self.base = est.clone();
+        self.dirty = false;
         self.estimate = est;
         self.path = None;
         self.modified = false;
@@ -188,7 +194,50 @@ impl BidUi {
 
     /// True once after the estimate changed, so the App can store it in the project.
     pub fn take_changed(&mut self) -> bool {
-        std::mem::take(&mut self.changed)
+        let c = std::mem::take(&mut self.changed);
+        self.dirty |= c;
+        c
+    }
+
+    /// Ends the pending edit as one undo step once the user is `idle` (no field focused,
+    /// nothing dragged) or `force`d (before an undo). Returns the estimate as it was ahead
+    /// of the edit, for `Doc::record_estimate_edit`.
+    pub fn take_commit(&mut self, idle: bool) -> Option<Option<Estimate>> {
+        if !self.dirty || !idle {
+            return None;
+        }
+        self.dirty = false;
+        if self.base == self.estimate {
+            return None;
+        }
+        Some(std::mem::replace(&mut self.base, self.estimate.clone()))
+    }
+
+    /// Once per frame (and with `idle` true before an undo): copies Bid window edits into
+    /// the project, ends a finished edit as one undo step, and shows an estimate that an
+    /// undo or redo brought back.
+    pub fn sync(&mut self, doc: &mut Doc, idle: bool) {
+        if doc.take_estimate_restored() {
+            self.restore(doc.estimate.clone());
+            return;
+        }
+        if self.take_changed() {
+            doc.estimate = self.estimate().cloned();
+            doc.touch();
+        }
+        if let Some(before) = self.take_commit(idle) {
+            doc.record_estimate_edit(before);
+        }
+    }
+
+    /// Shows the estimate an undo or redo brought back. Not a new change.
+    pub fn restore(&mut self, est: Option<Estimate>) {
+        self.base = est.clone();
+        self.dirty = false;
+        self.changed = false;
+        self.estimate = est;
+        self.modified = true;
+        self.reprice();
     }
 
     /// After an edit in a tab: re-price and mark the estimate and project changed.
@@ -700,6 +749,69 @@ pub(crate) mod tests {
         b.adopt(None);
         assert!(b.estimate().is_none());
         assert!(!b.take_changed());
+    }
+
+    /// A field edit typed over several frames is one undo step once the field is left.
+    #[test]
+    fn item_edit_undoes_and_redoes() {
+        let mut doc = crate::doc::tests::sample();
+        let mut b = BidUi::default();
+        doc.estimate = Some(tiny());
+        b.adopt(doc.estimate.clone());
+        for price in [2.0, 2.5, 3.0] {
+            b.estimate.as_mut().unwrap().items[0].material =
+                Some(MaterialPrice::PerUnit { price, per: 1.0 });
+            b.edited();
+            b.sync(&mut doc, false);
+        }
+        assert!(!doc.can_undo(), "no step while the field is focused");
+        assert_eq!(doc.estimate, b.estimate.clone());
+        b.sync(&mut doc, true);
+        assert!(doc.can_undo());
+        let edited = b.estimate.clone();
+        assert!(doc.undo());
+        b.sync(&mut doc, true);
+        assert_eq!(b.estimate(), Some(&tiny()));
+        assert!(!doc.can_undo());
+        assert!(doc.redo());
+        b.sync(&mut doc, true);
+        assert_eq!(b.estimate, edited);
+        assert!(!b.take_changed());
+    }
+
+    /// A material swap (a button press) undoes as one step.
+    #[test]
+    fn material_swap_undoes() {
+        use rea_bid::MaterialRef;
+        let mut doc = crate::doc::tests::sample();
+        let mut start = tiny();
+        let mut other = start.items[0].clone();
+        other.code = "TRK2".into();
+        other.material = Some(MaterialPrice::PerUnit {
+            price: 4.0,
+            per: 1.0,
+        });
+        start.items.push(other);
+        doc.estimate = Some(start.clone());
+        let mut b = BidUi::default();
+        b.adopt(doc.estimate.clone());
+        crate::bid_materials::run_swap(
+            b.estimate.as_mut().unwrap(),
+            &MaterialRef::new("TRK", None),
+            &MaterialRef::new("TRK2", None),
+            None,
+        )
+        .unwrap();
+        b.edited();
+        b.sync(&mut doc, true);
+        assert_eq!(
+            doc.estimate.as_ref().unwrap().conditions[0].lines[0].item,
+            "TRK2"
+        );
+        assert!(doc.undo());
+        b.sync(&mut doc, true);
+        assert_eq!(b.estimate(), Some(&start));
+        assert_eq!(doc.estimate, Some(start));
     }
 
     /// QB-06-019, QB-06-034 to QB-06-039: pull from Summary rows, then price.

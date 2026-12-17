@@ -44,7 +44,7 @@ fn style_name(s: ConditionStyle) -> &'static str {
 }
 
 /// One checkbox row per condition.
-fn condition_rows<K: Ord + Copy>(
+pub(crate) fn condition_rows<K: Ord + Copy>(
     ui: &mut egui::Ui,
     id: &str,
     rows: impl Iterator<Item = (K, Condition)>,

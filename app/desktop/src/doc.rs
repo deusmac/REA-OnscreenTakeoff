@@ -250,11 +250,14 @@ struct Snapshot {
     markup: rea_core::annotations::Markup,
     page_turns: HashMap<Id, u32>,
     page_skew: HashMap<Id, f64>,
+    estimate: Option<rea_bid::Estimate>,
 }
 
 mod attach;
+mod bid_undo;
 mod deskew;
 mod masters;
+mod packages;
 mod rotation;
 mod shape_edit;
 mod typical_groups;
@@ -268,7 +271,8 @@ pub struct Doc {
     pub ost: OstSource,
     /// Page repeats and named zones (saved as a project extra, part of undo).
     pub typicals: TypicalSetup,
-    /// The Bid window's estimate, saved in the `.reaproj`. Outside undo history.
+    /// The Bid window's estimate, saved in the `.reaproj`. In undo history: the Bid window
+    /// records each committed edit with `commit_estimate` (see `doc/bid_undo.rs`).
     pub estimate: Option<rea_bid::Estimate>,
     /// Overlay per base page id (OST-11-049). In undo history; saved as a project extra.
     pub overlays: HashMap<Id, Overlay>,
@@ -283,6 +287,8 @@ pub struct Doc {
     pub page_skew: HashMap<Id, f64>,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
+    /// Set when an undo or redo changed the estimate (read by `take_estimate_restored`).
+    estimate_restored: bool,
     /// Bumped on every change; totals are recomputed when it moves.
     pub rev: u64,
     pub saved_rev: u64,
@@ -305,6 +311,7 @@ impl Doc {
             page_skew: HashMap::new(),
             undo: Vec::new(),
             redo: Vec::new(),
+            estimate_restored: false,
             rev: 0,
             saved_rev: 0,
         }
@@ -332,6 +339,7 @@ impl Doc {
             markup: self.markup.clone(),
             page_turns: self.page_turns.clone(),
             page_skew: self.page_skew.clone(),
+            estimate: self.estimate.clone(),
         }
     }
 
@@ -344,6 +352,10 @@ impl Doc {
         self.markup = s.markup;
         self.page_turns = s.page_turns;
         self.page_skew = s.page_skew;
+        if self.estimate != s.estimate {
+            self.estimate_restored = true;
+        }
+        self.estimate = s.estimate;
         self.rev += 1;
     }
 
