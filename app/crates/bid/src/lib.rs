@@ -9,6 +9,7 @@
 pub mod estimate;
 pub mod labor;
 pub mod markup;
+pub mod qbp;
 pub mod qty;
 pub mod report;
 pub mod takeoff;
@@ -18,6 +19,7 @@ pub use estimate::{
     LineResult, MaterialPrice, Options, Priced, Sub,
 };
 pub use markup::{Category, MarkupMethod, PerCategory, SectionMarkup};
+pub use qbp::{from_qbp, from_qbp_with, ImportReport, QbpError, QbpMapping, Skipped};
 pub use qty::{QtyMethod, QtySource, Uom};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
