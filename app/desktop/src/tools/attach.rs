@@ -237,13 +237,16 @@ mod tests {
         let mut t = Tools::default();
         t.open_attach(&d, 0);
         assert!(t.message.is_some() && t.attach_for.is_none());
-        // The area takeoff (second) takes area and count conditions, not linears.
+        // The area takeoff (second) takes every style: a linear runs its perimeter.
         let area = d.takeoffs[1].id;
         t.selected = Some(area);
         t.open_attach(&d, 0);
         assert_eq!(t.attach_for, Some(area));
         let choices = d.attach_choices(area);
-        assert_eq!(choices, vec![d.conditions[1].id, d.conditions[2].id]);
+        assert_eq!(
+            choices,
+            vec![d.conditions[0].id, d.conditions[1].id, d.conditions[2].id]
+        );
         let child = d.attach_condition(area, d.conditions[2].id).unwrap();
         assert_eq!(d.attachments().collect::<Vec<_>>(), vec![(child, area)]);
         // Deleting the parent drops the link.

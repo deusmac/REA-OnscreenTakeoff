@@ -435,8 +435,8 @@ impl Zones {
     /// Splits an area takeoff by area of intersection (OST-07-016; exact border math is open
     /// item U-08). The outer ring may be concave and the zone may be concave (see
     /// [`area_in_fan`]). Backouts are clipped the same way and subtracted. The Unassigned
-    /// part is the net area minus what the zones took, since zones never overlap. Only area
-    /// is split; perimeter is not split by zone.
+    /// part is the net area minus what the zones took, since zones never overlap. Perimeter
+    /// is split by [`Zones::split_perimeter`].
     pub fn split_area(
         &self,
         outer: &[Point],
@@ -471,6 +471,35 @@ impl Zones {
         };
         for i in 0..self.zones.len() {
             split.per_zone[i] *= self.sign(i);
+        }
+        Ok(split)
+    }
+
+    /// Splits an area takeoff's perimeter by zone (OST-07-016 applied to the outline): each
+    /// ring is closed and split as a polyline by [`Zones::split_linear`], so an outline edge
+    /// running along a zone edge belongs to that zone and nothing is counted twice. Backout
+    /// outlines add to the perimeter, as the plain Perimeter result does (OST-05-023); pass
+    /// no backouts for the perimeter without them.
+    pub fn split_perimeter(
+        &self,
+        outer: &[Point],
+        backouts: &[Vec<Point>],
+    ) -> Result<ZoneSplit, ZoneError> {
+        let mut split = ZoneSplit {
+            per_zone: vec![0.0; self.zones.len()],
+            unzoned: 0.0,
+        };
+        for ring in std::iter::once(outer).chain(backouts.iter().map(Vec::as_slice)) {
+            if ring.len() < 3 || !finite_pts(ring) {
+                return Err(ZoneError::BadTakeoff);
+            }
+            let mut closed = ring.to_vec();
+            closed.push(ring[0]);
+            let s = self.split_linear(&closed)?;
+            for (a, b) in split.per_zone.iter_mut().zip(&s.per_zone) {
+                *a += b;
+            }
+            split.unzoned += s.unzoned;
         }
         Ok(split)
     }
@@ -665,6 +694,42 @@ mod tests {
         // Clockwise ring is accepted and touches at a corner only.
         let cw: Vec<Point> = rect(10.0, 10.0, 20.0, 20.0).into_iter().rev().collect();
         assert!(Zones::new(vec![zone(rect(0.0, 0.0, 10.0, 10.0)), zone(cw)]).is_ok());
+    }
+
+    /// OST-07-016 on the outline: a 20 x 10 room half in each of two zones splits its 60
+    /// perimeter 30 and 30; the shared edge is not counted twice; a backout inside the left
+    /// zone adds its 8 there; a negative zone reports its part negative (OST-07-018).
+    #[test]
+    fn perimeter_splits_by_zone() {
+        let zs = Zones::new(vec![
+            zone(rect(0.0, 0.0, 10.0, 10.0)),
+            zone(rect(10.0, 0.0, 20.0, 10.0)),
+        ])
+        .unwrap();
+        let room = rect(0.0, 0.0, 20.0, 10.0);
+        let s = zs.split_perimeter(&room, &[]).unwrap();
+        assert!((s.per_zone[0] - 30.0).abs() < 1e-9 && (s.per_zone[1] - 30.0).abs() < 1e-9);
+        assert!(s.unzoned.abs() < 1e-9);
+        let s = zs
+            .split_perimeter(&room, &[rect(2.0, 2.0, 4.0, 4.0)])
+            .unwrap();
+        assert!((s.per_zone[0] - 38.0).abs() < 1e-9);
+        // Half outside: a room from x -10 to 10 leaves 30 Unassigned.
+        let s = zs
+            .split_perimeter(&rect(-10.0, 0.0, 10.0, 10.0), &[])
+            .unwrap();
+        assert!((s.per_zone[0] - 30.0).abs() < 1e-9 && (s.unzoned - 30.0).abs() < 1e-9);
+        let neg = Zones::new(vec![Zone {
+            ring: rect(0.0, 0.0, 10.0, 10.0),
+            negative: true,
+        }])
+        .unwrap();
+        let s = neg.split_perimeter(&room, &[]).unwrap();
+        assert!((s.per_zone[0] + 30.0).abs() < 1e-9 && (s.unzoned - 30.0).abs() < 1e-9);
+        assert_eq!(
+            zs.split_perimeter(&[(0.0, 0.0), (1.0, 0.0)], &[]),
+            Err(ZoneError::BadTakeoff)
+        );
     }
 
     /// No ledger ID yet: bad zones and bad takeoff are errors, never panics.

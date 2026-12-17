@@ -28,6 +28,8 @@ pub struct SummaryUi {
     renaming: Option<(Id, String)>,
     /// Shown under the zone list until the next zone action.
     zone_message: Option<String>,
+    /// Typical groups list (OST-10-019); shown above the grid.
+    pub typical: crate::typical_ui::TypicalUi,
 }
 
 impl SummaryUi {

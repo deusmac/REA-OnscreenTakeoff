@@ -107,6 +107,7 @@ fn takeoff(r: &Row) -> OstTakeoff {
         negative: flag(r, "IsNegativeQuantity"),
         grid_offset: (num(r, "GridOffsetX"), num(r, "GridOffsetY")),
         grid_rotation: num(r, "GridRotation"),
+        attachment: false,
     }
 }
 

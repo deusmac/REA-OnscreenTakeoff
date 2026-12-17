@@ -81,6 +81,13 @@ pub struct OstTakeoff {
     pub negative: bool,
     pub grid_offset: (f64, f64),
     pub grid_rotation: f64,
+    /// The `parent` link is a linear or area attachment (OST-05-040): the takeoff counts at
+    /// full quantity in its own condition, like loose takeoff, and is neither a backout nor
+    /// a sub-run of its parent. Off for everything OST stores, where an area child is a
+    /// backout and a linear child is left out. Counts ignore it: an attached count always
+    /// counts and always feeds codes 12 and 33 and wall openings.
+    #[serde(default)]
+    pub attachment: bool,
 }
 
 /// A zone region drawn on a page (stored by OST as a takeoff with a zone and no condition).
@@ -182,8 +189,9 @@ fn results(ctx: &Ctx, c: &OstCondition, ts: &[&OstTakeoff]) -> HashMap<u32, f64>
         .expect("unit scale");
     match c.kind {
         LINEAR => {
-            // A linear takeoff with a parent is not part of its condition's total.
-            for t in ts.iter().filter(|t| t.parent.is_none()) {
+            // A linear takeoff with a parent is not part of its condition's total, unless the
+            // link is an attachment (OST-05-040).
+            for t in ts.iter().filter(|t| t.parent.is_none() || t.attachment) {
                 let openings: Vec<Opening> = ctx
                     .kids_of(t)
                     .filter(|(_, kc)| matches!(kc.kind, COUNT | ATTACHED_COUNT) && kc.backout)
@@ -230,12 +238,13 @@ fn results(ctx: &Ctx, c: &OstCondition, ts: &[&OstTakeoff]) -> HashMap<u32, f64>
         AREA => {
             let f = slope_factor(c.rise, c.run);
             let step = if c.round_quantity { c.round_up } else { 0.0 };
-            for t in ts.iter().filter(|t| t.parent.is_none()) {
+            for t in ts.iter().filter(|t| t.parent.is_none() || t.attachment) {
                 let outer = t.pairs();
-                // A backout counts with its parent, whatever condition it sits in.
+                // A backout counts with its parent, whatever condition it sits in. An area
+                // attached to the area is not a backout (OST-05-040).
                 let rings: Vec<Vec<Point>> = ctx
                     .kids_of(t)
-                    .filter(|(_, kc)| kc.kind == AREA)
+                    .filter(|(k, kc)| kc.kind == AREA && !k.attachment)
                     .map(|(k, _)| k.pairs())
                     .collect();
                 // Count objects on the area are attachments (AA, AL; OST-05-040).
@@ -563,6 +572,66 @@ mod tests {
         assert!(near(q[1], 14400.0 - 576.0));
         assert!(near(q[2], 480.0 + 96.0));
         assert!(near(rows[1].quantities[0], 1.0));
+    }
+
+    // OST-05-040: linear and area attachments count as their own condition's quantity. A
+    // linear run on a 120 in square ceiling's perimeter counts 480 in; an area attached to
+    // it counts its own 36 in square and is not a backout; codes 12 and 33 still read only
+    // the attached count. With the flag off the same links keep OST's stored meaning.
+    #[test]
+    fn linear_and_area_attachments_count_in_their_own_condition() {
+        let mut light = cond(4, ATTACHED_COUNT, [23, 0, 0], [0, -1, -1]);
+        light.width = 24.0;
+        let ring = [0.0, 0.0, 120.0, 0.0, 120.0, 120.0, 0.0, 120.0];
+        let edges = [
+            [0.0, 0.0, 120.0, 0.0, 0.0],
+            [120.0, 0.0, 120.0, 120.0, 0.0],
+            [120.0, 120.0, 0.0, 120.0, 0.0],
+            [0.0, 120.0, 0.0, 0.0, 0.0],
+        ];
+        let job = |attachment: bool| {
+            let mut takeoffs = vec![tk(10, 1, &ring)];
+            for e in &edges {
+                takeoffs.push(OstTakeoff {
+                    parent: Some(10),
+                    attachment,
+                    ..tk(20, 2, e)
+                });
+            }
+            takeoffs.push(OstTakeoff {
+                parent: Some(10),
+                attachment,
+                ..tk(30, 3, &[10.0, 10.0, 46.0, 10.0, 46.0, 46.0, 10.0, 46.0])
+            });
+            takeoffs.push(OstTakeoff {
+                parent: Some(10),
+                ..tk(40, 4, &[0.0, 0.0, 60.0, 60.0])
+            });
+            OstJob {
+                conditions: vec![
+                    cond(1, AREA, [11, 12, 33], [5, 5, 2]),
+                    cond(2, LINEAR, [1, 0, 0], [2, -1, -1]),
+                    cond(3, AREA, [11, 15, 0], [5, 2, -1]),
+                    light.clone(),
+                ],
+                takeoffs,
+                ..Default::default()
+            }
+        };
+        let j = job(true);
+        let t = condition_totals(&j, &bid_totals(&j));
+        // The ceiling: no backout from the attached area; codes 12 and 33 see the light only.
+        assert!(near(t[&1][0], 14400.0));
+        assert!(near(t[&1][1], 14400.0 - 576.0));
+        assert!(near(t[&1][2], 480.0 + 96.0));
+        assert!(near(t[&2][0], 480.0));
+        assert!(near(t[&3][0], 1296.0) && near(t[&3][1], 144.0));
+        assert!(near(t[&4][0], 1.0));
+        // Flag off: OST's own reading, the area child is a backout and the linear is left out.
+        let j = job(false);
+        let t = condition_totals(&j, &bid_totals(&j));
+        assert!(near(t[&1][0], 14400.0 - 1296.0));
+        assert!(t[&2][0].unwrap_or(0.0).abs() < 1e-9);
     }
 
     // Format notes: an area backout counts with its parent; typical-group takeoffs are out.
