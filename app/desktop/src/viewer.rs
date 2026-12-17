@@ -115,6 +115,15 @@ impl Viewer {
             .unwrap_or(Vec2::splat(1.0))
     }
 
+    /// The opened plan file behind project page `page`, if it opened.
+    pub fn plan_for(&self, page: usize) -> Option<&PlanFile> {
+        self.page_file
+            .get(page)
+            .copied()
+            .flatten()
+            .map(|f| &self.files[f])
+    }
+
     pub fn go_to(&mut self, page: usize) {
         if page < self.sizes.len() && page != self.page {
             self.page = page;

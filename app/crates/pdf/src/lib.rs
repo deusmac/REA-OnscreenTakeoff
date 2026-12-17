@@ -25,6 +25,26 @@ pub struct Image {
     pub rgba: Vec<u8>,
 }
 
+/// One character of page text with its box in PDF user space: origin at the bottom-left,
+/// y up, before the page's display rotation.
+pub struct TextChar {
+    pub ch: char,
+    pub left: f32,
+    pub bottom: f32,
+    pub right: f32,
+    pub top: f32,
+}
+
+/// A page's text characters in reader order, plus what is needed to map their boxes to
+/// the page as displayed (see `rea_core::text_find::PdfPageFrame`).
+pub struct PageText {
+    pub chars: Vec<TextChar>,
+    /// Clockwise quarter turns the page is displayed at.
+    pub quarter_turns: u8,
+    /// Lower-left corner of the crop box in PDF user space.
+    pub origin: (f32, f32),
+}
+
 /// One opened plan PDF. Pages are rendered on demand.
 ///
 /// Use Pdfium from one thread only: two threads opening or rendering at once crash it
@@ -91,6 +111,59 @@ impl PlanFile {
             width: width as usize,
             height: height as usize,
             rgba: bitmap.as_rgba_bytes(),
+        })
+    }
+}
+
+impl PlanFile {
+    /// The page's text characters with their loose boxes. A scanned page has none.
+    /// Kept thin on purpose: grouping into words and searching live in rea-core.
+    pub fn page_text(&self, index: usize) -> Result<PageText, Error> {
+        let page = self
+            .doc
+            .pages()
+            .get(index as PdfPageIndex)
+            .map_err(|_| Error::NoPage(index))?;
+        let quarter_turns = match page.rotation() {
+            Ok(PdfPageRenderRotation::Degrees90) => 1,
+            Ok(PdfPageRenderRotation::Degrees180) => 2,
+            Ok(PdfPageRenderRotation::Degrees270) => 3,
+            _ => 0,
+        };
+        let crop = page
+            .boundaries()
+            .crop()
+            .or_else(|_| page.boundaries().media())
+            .map(|b| (b.bounds.left().value, b.bounds.bottom().value))
+            .unwrap_or((0.0, 0.0));
+        let text = page.text()?;
+        let mut chars = Vec::new();
+        for c in text.chars().iter() {
+            let Some(ch) = c.unicode_char() else {
+                continue;
+            };
+            // Generated spaces and line breaks have no box; keep them as word breaks.
+            let (left, bottom, right, top) = match c.loose_bounds() {
+                Ok(r) => (
+                    r.left().value,
+                    r.bottom().value,
+                    r.right().value,
+                    r.top().value,
+                ),
+                Err(_) => (f32::NAN, f32::NAN, f32::NAN, f32::NAN),
+            };
+            chars.push(TextChar {
+                ch,
+                left,
+                bottom,
+                right,
+                top,
+            });
+        }
+        Ok(PageText {
+            chars,
+            quarter_turns,
+            origin: crop,
         })
     }
 }

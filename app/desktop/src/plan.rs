@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use rea_core::text_find::{words_from_chars, PdfPageFrame, TextRect};
 pub use rea_pdf::Image;
 
 /// Extensions offered in the open and new-project dialogs for plans.
@@ -58,6 +59,35 @@ impl PlanSource {
             Self::Pdf(f) => f.render_page(index, scale)?,
             Self::Image(f) => from_raster(f.render_page(index, scale)?),
         })
+    }
+
+    /// Words on a file page with their boxes in page points as displayed. `None` for a
+    /// raster plan, which has no text layer. OST-01-056.
+    pub fn page_words(&self, index: usize) -> Result<Option<Vec<(String, TextRect)>>, Error> {
+        let Self::Pdf(f) = self else {
+            return Ok(None);
+        };
+        let (w, h) = f.page_size(index).ok_or(rea_pdf::Error::NoPage(index))?;
+        let text = f.page_text(index)?;
+        let frame = PdfPageFrame {
+            quarter_turns: text.quarter_turns,
+            origin: (text.origin.0 as f64, text.origin.1 as f64),
+            display_size: (w as f64, h as f64),
+        };
+        let chars: Vec<(char, TextRect)> = text
+            .chars
+            .iter()
+            .map(|c| {
+                let b = [c.left, c.bottom, c.right, c.top].map(f64::from);
+                if b.iter().all(|v| v.is_finite()) {
+                    (c.ch, frame.to_display(b[0], b[1], b[2], b[3]))
+                } else {
+                    // No box (a generated break): a word break.
+                    (' ', TextRect::new(0.0, 0.0, 0.0, 0.0))
+                }
+            })
+            .collect();
+        Ok(Some(words_from_chars(&chars)))
     }
 
     pub fn render_region(

@@ -8,7 +8,9 @@ mod bid_ui;
 mod conditions_ui;
 mod doc;
 mod excel;
+mod find;
 mod geom;
+mod links;
 mod plan;
 mod project;
 mod quantities;
@@ -95,6 +97,8 @@ struct Open {
     calibration: Option<Calibration>,
     revs: revisions_ui::RevisionsUi,
     markup: annotations::MarkupUi,
+    nav: links::Nav,
+    find: find::FindUi,
 }
 
 #[derive(Default)]
@@ -176,6 +180,8 @@ impl App {
                     calibration: None,
                     revs: Default::default(),
                     markup: Default::default(),
+                    nav: Default::default(),
+                    find: Default::default(),
                 });
             }
             Ok(_) => self.error = Some(format!("{} has no pages", path.display())),
@@ -354,6 +360,18 @@ impl Open {
         self.tools.reset();
     }
 
+    /// Back or Forward through hot link and find jumps. OST-08-036.
+    fn nav_step(&mut self, back: bool) {
+        let moved = if back {
+            self.nav.back(&self.doc, &mut self.viewer)
+        } else {
+            self.nav.forward(&self.doc, &mut self.viewer)
+        };
+        if moved {
+            self.tools.reset();
+        }
+    }
+
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             if ui
@@ -364,6 +382,27 @@ impl Open {
             }
             if ui.selectable_label(self.markup.open, "Markup").clicked() {
                 self.markup.open = !self.markup.open;
+            }
+            if ui
+                .add_enabled(self.nav.can_back(), egui::Button::new("Back"))
+                .on_hover_text("Return from a hot link or find jump (Alt+Left)")
+                .clicked()
+            {
+                self.nav_step(true);
+            }
+            if ui
+                .add_enabled(self.nav.can_forward(), egui::Button::new("Forward"))
+                .on_hover_text("Alt+Right")
+                .clicked()
+            {
+                self.nav_step(false);
+            }
+            if ui
+                .selectable_label(self.find.open, "Find")
+                .on_hover_text("Find text on the plans (Ctrl+F)")
+                .clicked()
+            {
+                self.find.open = !self.find.open;
             }
             ui.separator();
             ui.label("Page scale");
@@ -762,6 +801,25 @@ impl eframe::App for App {
                     ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
                 let ppp = ctx.pixels_per_point();
 
+                // Find (Ctrl+F) and Back/Forward (Alt+Left/Right), taken before the
+                // arrow keys reach the takeoff tools. OST-01-056, OST-08-036.
+                if !dialog {
+                    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)) {
+                        o.find.show_and_focus();
+                    }
+                    if !ctx.egui_wants_keyboard_input() {
+                        let (b, f) = ctx.input_mut(|i| {
+                            (
+                                i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowLeft),
+                                i.consume_key(egui::Modifiers::ALT, egui::Key::ArrowRight),
+                            )
+                        });
+                        if b || f {
+                            o.nav_step(b);
+                        }
+                    }
+                }
+
                 // Keys work anywhere in the window unless a text box or dialog has focus.
                 let mut keys = Keys::default();
                 if !ctx.egui_wants_keyboard_input() && !dialog {
@@ -855,8 +913,18 @@ impl eframe::App for App {
                     }
                 }
 
-                if !o.markup.handle(&mut o.doc, &o.viewer, view, &resp) {
+                // Hot links follow on click with Select, Ctrl+click with any takeoff tool,
+                // while no markup tool is on. OST-08-038.
+                let plain = o.tools.tool == Tool::Select;
+                if o.markup.tool == annotations::MarkTool::Off
+                    && o.nav.handle(&o.doc, &mut o.viewer, view, &resp, plain)
+                {
+                    o.tools.reset();
+                } else if !o.markup.handle(&mut o.doc, &o.viewer, view, &resp) {
                     o.tools.handle(&mut o.doc, &o.viewer, view, &resp, keys);
+                }
+                if let Some(n) = o.nav.note.take() {
+                    o.tools.message = Some(n);
                 }
                 let hover = resp.hover_pos();
                 o.tools.running_text = o.tools.running(
@@ -902,6 +970,7 @@ impl eframe::App for App {
                 o.tools.paint_selection(&painter, &o.viewer, view, &o.doc);
                 o.tools.paint(&painter, &o.viewer, view, &o.doc, hover);
                 o.markup.paint(&painter, &o.viewer, view, &o.doc, hover);
+                o.find.paint(&painter, &o.viewer, view);
             });
         if let Some(e) = failed {
             self.error = Some(e);
@@ -918,6 +987,7 @@ impl eframe::App for App {
             o.tools.rotate_dialog(&ctx, &mut o.doc, page);
             o.revs.window(&ctx, &o.doc, page);
             o.markup.window(&ctx, &mut o.doc, &mut o.viewer);
+            o.find.window(&ctx, &o.doc, &mut o.viewer, &mut o.nav);
         }
         self.unsaved_prompt(&ctx);
     }
