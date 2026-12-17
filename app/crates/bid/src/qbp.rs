@@ -243,6 +243,7 @@ pub fn from_qbp_with(
         other,
         sections,
         additional: Vec::new(),
+        ..Default::default()
     };
     Ok((est, rep))
 }
