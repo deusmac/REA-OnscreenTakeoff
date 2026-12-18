@@ -2,6 +2,41 @@
 
 Newest entry on top. Older entries are never deleted.
 
+### 2026-12-17 - Bid engine and OST parity push (cloud, branch claude/rea-bid-engine-2026-12-17)
+- Shipped: `rea-bid` crate (QuickBid-style item quantities, crews and burden, section markups,
+  straight and gross markup, additional markups, back-solve to a target price, takeoff sync,
+  bid Excel report, sample estimate and `price` example). Bid window in the desktop app, with
+  the estimate stored in `.reaproj` extra data (no schema bump).
+- Shipped: Summary Excel export button, 15 degree snap with Shift for free angle, Alt+click
+  split of a selected linear, `float_roundtrip` on in rea-store with a bit-for-bit test.
+- Shipped core math, not yet wired: typicals, zones (convex), revisions (two-point align,
+  quantity delta, carry takeoff), estimate_tab, edit (split, translate, rotate).
+- Verified on Linux: fmt, clippy -D warnings, `cargo test --workspace --exclude rea-pdf`:
+  204 passed, 0 failed, 5 ignored. UI not run on screen (no display). rea-pdf needs Windows.
+- Two desktop tests that need a Windows drive letter are now ignored off Windows only.
+- Later rounds the same day: Bid editing tabs, .qbp import, alternates, change orders, schedule
+  of values, proposal sheet, zone tool and grouping, page repeats, overlays, replace sheet,
+  revision delta, multi-select and edit, backouts, point snap, annotations, named views,
+  attachment rules (codes 12, 33), image and TIFF plans. 310 passed, 0 failed, 5 ignored.
+- Rounds six and seven: attachments UI, page rotate, bitonal TIFF, concave zones, hot links,
+  find text, print to PDF, typical groups, masters, compare colors, bid material rules.
+  411 passed, 0 failed, 5 ignored.
+- Round eight: join, simplify, vertex edit, deskew, supplier quotes, CSV exports, cover
+  letter. 444 passed, 0 failed, 5 ignored.
+- Round nine: Windows default-printer printing, CCITT G3 1D TIFF, deskew for PDF pages,
+  Bid undo, supplier freight and tax posted, packages. 464 passed, 0 failed, 5 ignored.
+  Windows clippy clean via the windows-gnu target.
+- Round ten: find text on a background thread (rea-pdf global Pdfium lock), 6-page render
+  cache, hot links to named views, CCITT G3 2D and G4 TIFF, printer and copies choice.
+  483 passed, 0 failed, 5 ignored.
+- Cloud smoke test on a real floor plan sheet under Xvfb: takeoff and Bid window work. Fixed
+  plan paths being refused off Windows (blank plan on Linux) and item pickers now show the
+  description beside the code. 485 passed, 0 failed, 5 ignored.
+- Real job check (one OST + QuickBid pair, client files kept out of git): quantities match on
+  14 of 15 conditions. Fixed four `.qbp` import bugs (repeat item codes, Count 0, base units,
+  pay-class crew rows) plus on-center 0 and UOM -1. Pricing still far off; see HANDOFF section 7.
+  488 passed, 0 failed, 5 ignored.
+
 ### 2026-11-16 - CLAUDE.md rewrite
 - CLAUDE.md cut from 335 to under 200 lines. The old changelog (section 9) is below, unchanged.
   The old section 0 "work in progress" and "next up", sections 1, 2, 4, 7 and 8 are archived at

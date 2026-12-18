@@ -3,8 +3,9 @@
 //! Page coordinates are PDF points (1/72 in) with the origin at the top-left corner of the
 //! page as displayed. A render scale is output pixels per point.
 
+use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use pdfium_render::prelude::*;
 
@@ -25,18 +26,57 @@ pub struct Image {
     pub rgba: Vec<u8>,
 }
 
+/// One character of page text with its box in PDF user space: origin at the bottom-left,
+/// y up, before the page's display rotation.
+pub struct TextChar {
+    pub ch: char,
+    pub left: f32,
+    pub bottom: f32,
+    pub right: f32,
+    pub top: f32,
+}
+
+/// A page's text characters in reader order, plus what is needed to map their boxes to
+/// the page as displayed (see `rea_core::text_find::PdfPageFrame`).
+pub struct PageText {
+    pub chars: Vec<TextChar>,
+    /// Clockwise quarter turns the page is displayed at.
+    pub quarter_turns: u8,
+    /// Lower-left corner of the crop box in PDF user space.
+    pub origin: (f32, f32),
+}
+
 /// One opened plan PDF. Pages are rendered on demand.
 ///
-/// Use Pdfium from one thread only: two threads opening or rendering at once crash it
-/// (seen about 1 run in 30), even with the `thread_safe` feature.
+/// Two threads opening or rendering at once crash Pdfium (seen about 1 run in 30), even
+/// with the `thread_safe` feature, so every call into it, closing a document included,
+/// holds one process-wide lock (`pdfium_lock`). A worker thread may open its own
+/// `PlanFile` of the same path and read it while the UI thread renders another; the calls
+/// take turns. A `PlanFile` itself stays on the thread that opened it.
 pub struct PlanFile {
-    doc: PdfDocument<'static>,
+    doc: ManuallyDrop<PdfDocument<'static>>,
     sizes: Vec<(f32, f32)>,
+}
+
+/// The lock every Pdfium call holds. A poisoned lock is still usable: the panic that
+/// poisoned it left no Pdfium call half done on this side.
+fn pdfium_lock() -> MutexGuard<'static, ()> {
+    static PDFIUM: Mutex<()> = Mutex::new(());
+    PDFIUM.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Drop for PlanFile {
+    fn drop(&mut self) {
+        let _lock = pdfium_lock();
+        // SAFETY: `doc` is never used again; this is the only place it is dropped.
+        unsafe { ManuallyDrop::drop(&mut self.doc) };
+    }
 }
 
 impl PlanFile {
     pub fn open(path: &Path) -> Result<Self, Error> {
-        let doc = engine()?.load_pdf_from_file(path, None)?;
+        let _lock = pdfium_lock();
+        let doc = ManuallyDrop::new(engine()?.load_pdf_from_file(path, None)?);
         let sizes = doc
             .pages()
             .iter()
@@ -74,6 +114,7 @@ impl PlanFile {
         height: i32,
     ) -> Result<Image, Error> {
         let (w, h) = self.page_size(index).ok_or(Error::NoPage(index))?;
+        let _lock = pdfium_lock();
         let page = self
             .doc
             .pages()
@@ -91,6 +132,60 @@ impl PlanFile {
             width: width as usize,
             height: height as usize,
             rgba: bitmap.as_rgba_bytes(),
+        })
+    }
+}
+
+impl PlanFile {
+    /// The page's text characters with their loose boxes. A scanned page has none.
+    /// Kept thin on purpose: grouping into words and searching live in rea-core.
+    pub fn page_text(&self, index: usize) -> Result<PageText, Error> {
+        let _lock = pdfium_lock();
+        let page = self
+            .doc
+            .pages()
+            .get(index as PdfPageIndex)
+            .map_err(|_| Error::NoPage(index))?;
+        let quarter_turns = match page.rotation() {
+            Ok(PdfPageRenderRotation::Degrees90) => 1,
+            Ok(PdfPageRenderRotation::Degrees180) => 2,
+            Ok(PdfPageRenderRotation::Degrees270) => 3,
+            _ => 0,
+        };
+        let crop = page
+            .boundaries()
+            .crop()
+            .or_else(|_| page.boundaries().media())
+            .map(|b| (b.bounds.left().value, b.bounds.bottom().value))
+            .unwrap_or((0.0, 0.0));
+        let text = page.text()?;
+        let mut chars = Vec::new();
+        for c in text.chars().iter() {
+            let Some(ch) = c.unicode_char() else {
+                continue;
+            };
+            // Generated spaces and line breaks have no box; keep them as word breaks.
+            let (left, bottom, right, top) = match c.loose_bounds() {
+                Ok(r) => (
+                    r.left().value,
+                    r.bottom().value,
+                    r.right().value,
+                    r.top().value,
+                ),
+                Err(_) => (f32::NAN, f32::NAN, f32::NAN, f32::NAN),
+            };
+            chars.push(TextChar {
+                ch,
+                left,
+                bottom,
+                right,
+                top,
+            });
+        }
+        Ok(PageText {
+            chars,
+            quarter_turns,
+            origin: crop,
         })
     }
 }

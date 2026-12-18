@@ -13,9 +13,9 @@ at the end of every session.
 - Relation to Pantheon (JC's own Rust takeoff tool, separate repo): this repo is the reference
   implementation. Pantheon pulls `rea-core`, `rea-ost`, `rea-quickbid` by git with a pinned `rev`.
   Read `docs/integration/pantheon.md` before touching public APIs of those crates.
-- Repo: GitHub `deusmac/REA-OnscreenTakeoff` (private). Active branch:
-  `claude/rea-tools-software-analysis-rk9nak` (checked out, in sync with origin, no PR). The local
-  `worktree-*` branches are old agent branches (most already merged); no other active work.
+- Repo: GitHub `deusmac/REA-OnscreenTakeoff` (currently public; leave visibility alone). Active
+  work branch: `claude/rea-bid-engine-2026-12-17` (pushed, not merged). Default branch:
+  `claude/rea-tools-software-analysis-rk9nak`. Cold start for any agent: `HANDOFF.md`.
 
 ## 2. How it is built
 Rust 1.94 (stable-x86_64-pc-windows-msvc), edition 2021, Cargo workspace in `app/`. UI: egui/eframe 0.35.
@@ -37,13 +37,14 @@ External services: none. No network, no keys.
 ## 3. Folder map
 | Path | Belongs here | Not here |
 |---|---|---|
-| `app/crates/core` | Model, scale, linear, area, count, summary, `ost_totals`, units parser. Pure math, no IO | UI, file formats |
+| `app/crates/core` | Model, scale, linear, area, count, summary, `ost_totals`, units parser, snap, typicals, zones, revisions, edit, estimate_tab. Pure math, no IO | UI, file formats |
+| `app/crates/bid` | QuickBid-style pricing: item qty, labor and crews, markups, back-solve, takeoff sync, bid Excel report, `examples/price.rs` | UI |
 | `app/crates/ost` | `.osp` and `.ost` reader into the core model | Writing OST files |
-| `app/crates/quickbid` | `.qbp` reader (model, parse, attrs, summary) | Pricing math (not built) |
+| `app/crates/quickbid` | `.qbp` reader (model, parse, attrs, summary) | Pricing math (in `crates/bid`) |
 | `app/crates/pdf` | Pdfium wrapper (`PlanFile`, render page, render region) | Anything else |
 | `app/crates/store` | `.reaproj` SQLite, `SCHEMA_VERSION` and `migrate` | UI state |
-| `app/crates/export` | Summary grid to `.xlsx` (not wired into the UI yet) | |
-| `app/desktop/src` | egui app: main, doc, geom, project, tools, viewer, conditions_ui, quantities | Quantity rules (go in core) |
+| `app/crates/export` | Summary grid and multi-sheet books to `.xlsx` (Summary export wired in `desktop/src/excel.rs`) | |
+| `app/desktop/src` | egui app: main, doc, geom, project, tools, viewer, conditions_ui, quantities, excel, bid_ui | Quantity rules (go in core) |
 | `app/vendor/pdfium` | Bundled `pdfium.dll`, LICENSE, VERSION (tracked in git) | |
 | `tools/` | `ost-answer-key.ps1` (exports an OST .mdb copy to CSV for the parity test) | |
 | `docs/spec`, `docs/study` | Our paraphrased specs and evidence ledgers (IDs like OST-05-015, QB-08-015) | Raw vendor text |
@@ -72,7 +73,8 @@ cargo run --release -p rea-ost --example scan -- <folder>   # same for rea-quick
 - There is no server and no port. The only stale process is a running `rea-desktop.exe`: close it before
   `run.bat`, since the exe is overwritten on build. Rust changes always need a rebuild; there is no hot reload.
 - App controls: left mouse draws with the armed condition (double-click or Enter finishes, Esc cancels,
-  Backspace undoes a point), V or Esc selects, Delete removes, drag a vertex to move, right or middle drag
+  Backspace undoes a point; the next linear or area segment snaps to 15 degree steps, hold Shift
+  for a free angle), V or Esc selects, Delete removes, drag a vertex to move, right or middle drag
   and wheel pan, Ctrl+wheel zoom, Ctrl+Z/Ctrl+Y, Ctrl+S, Ctrl+N new from PDF, Ctrl+O open.
 - No CI workflows exist. Packaging and deploy: none (UNVERIFIED: no installer; `run.bat` is the launcher).
 
@@ -145,7 +147,7 @@ and `quickbid-features.md` (408), search by ledger ID; `docs/plan/phase-1-rust.m
 | Project save/open format | `store/src/lib.rs`, `desktop/src/project.rs`, `desktop/src/doc.rs` (`OstSource`) |
 | Reading more OST fields | `docs/study/formats/ost-package.md`, `ost/src/lib.rs`, `ost/src/xml.rs` |
 | Reading QuickBid data | `docs/study/formats/quickbid-package.md`, `quickbid/src/parse.rs`, `model.rs` |
-| Excel export | `export/src/lib.rs`, then wire a button in `desktop/src/main.rs` |
+| Excel export | `desktop/src/excel.rs` (Summary sheet), `export/src/lib.rs` and `export/src/book.rs` |
 | PDF rendering or zoom | `desktop/src/viewer.rs`, `pdf/src/lib.rs` |
 | Pantheon integration | `docs/integration/pantheon.md` |
 
@@ -183,9 +185,15 @@ Data and systems:
 
 ## 11. Status
 Phase 1 nearly done: M0 to M4 built; OST quantity rules match 99.82% of 46,173 stored quantities;
-OST (37 of 38 .osp) and QuickBid (17 of 17 .qbp) readers work. Not built: Excel export button, QuickBid
-pricing math (BidTotal, markups), TIFF pages, backouts drawing, snap, multi-select, attachments (codes 12, 33),
-Round Quantity on linear, typical page repeats.
-Open problem: `.reaproj` OST round trip test fails (Traps 3). Next: fix it, Pantheon integration, Excel button, QuickBid pricing.
+OST (37 of 38 .osp) and QuickBid (17 of 17 .qbp) readers work. Branch
+`claude/rea-bid-engine-2026-12-17` (rounds one to ten, a cloud smoke test and a real job check, 488 tests) added the `rea-bid` engine and
+Bid window (editing, alternates, change orders, proposal, .qbp import, material rules), Excel and
+PDF output, snaps, multi-select and edit, backouts, zones of any simple shape, typical groups,
+overlays with compare colors, revisions, annotations, hot links, find text, attachments, page
+rotate, image and TIFF plans, masters, packages, printer printing, Bid undo,
+background find text, G4 TIFF. Cloud smoke test on
+screen passed for takeoff and Bid basics (HANDOFF.md section 3); not yet seen on Windows. Not built: multi-user. Traps 3:
+`float_roundtrip` now on; re-run the ignored round-trip test on JC's PC. Plan and gap list:
+`docs/handoff-2026-12-17.md`.
 JC owes: one reference export of a real job (OST Summary and Estimate, QuickBid bid summary) into `reference/`.
 Untracked `AGENTS.md` in the repo root is an older copy of this file; do not rely on it. Full log: `docs/HISTORY.md`.

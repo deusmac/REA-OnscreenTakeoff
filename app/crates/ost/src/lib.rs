@@ -531,6 +531,7 @@ pub fn totals_job(bid: &OstBid) -> OstJob {
                 negative: t.negative,
                 grid_offset: (f("GridOffsetX"), f("GridOffsetY")),
                 grid_rotation: f("GridRotation"),
+                attachment: false,
             }
         })
         .collect();

@@ -9,7 +9,7 @@ publish.workspace = true
 rea-core = { path = "../core" }
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = "1"
-serde_json = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
 thiserror = "1"
 
 [lints]

@@ -2,10 +2,11 @@
 //! (up to three), summed over the job by `rea_core::ost_totals` and shown in the
 //! condition's display units.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use rea_core::model::{Condition, Id};
 use rea_core::ost_totals::{bid_totals, condition_totals, display_unit, OstCondition, OstJob};
+use rea_core::rollup::ZoneRow;
 
 pub struct SummaryRow {
     pub id: Id,
@@ -17,32 +18,77 @@ pub struct SummaryRow {
 }
 
 pub fn summary(conditions: &[Condition], job: &OstJob) -> Vec<SummaryRow> {
-    let totals = condition_totals(job, &bid_totals(job));
+    summary_from(conditions, job, &condition_totals(job, &bid_totals(job)))
+}
+
+/// Summary rows from totals already rolled up (`rea_core::rollup`), one per condition.
+pub fn summary_from(
+    conditions: &[Condition],
+    job: &OstJob,
+    totals: &BTreeMap<Id, [Option<f64>; 3]>,
+) -> Vec<SummaryRow> {
     let ost: HashMap<Id, &OstCondition> = job.conditions.iter().map(|c| (c.uid, c)).collect();
     let mut rows: Vec<SummaryRow> = conditions
         .iter()
-        .map(|c| {
-            let t = totals.get(&c.id);
-            SummaryRow {
-                id: c.id,
-                number: c.number,
-                name: c.name.clone(),
-                color: c.color,
-                qty: std::array::from_fn(|i| {
-                    let o = ost.get(&c.id)?;
-                    if o.uoms[i] == -1 {
-                        return None;
-                    }
-                    // No takeoffs: OST shows 0.
-                    let q = t.map_or(Some(0.0), |t| t[i])?;
-                    let (unit, div) = display_unit(o.results[i], o.uoms[i]);
-                    Some((q / div, unit))
-                }),
-            }
-        })
+        .map(|c| row(c, ost.get(&c.id).copied(), totals.get(&c.id)))
         .collect();
     rows.sort_by_key(|r| r.number);
     rows
+}
+
+/// One condition's row in display units. No takeoffs shows 0, as OST does.
+fn row(c: &Condition, o: Option<&OstCondition>, t: Option<&[Option<f64>; 3]>) -> SummaryRow {
+    SummaryRow {
+        id: c.id,
+        number: c.number,
+        name: c.name.clone(),
+        color: c.color,
+        qty: std::array::from_fn(|i| {
+            let o = o?;
+            if o.uoms[i] == -1 {
+                return None;
+            }
+            let q = t.map_or(Some(0.0), |t| t[i])?;
+            let (unit, div) = display_unit(o.results[i], o.uoms[i]);
+            Some((q / div, unit))
+        }),
+    }
+}
+
+/// A Summary row inside a zone group; `zone` is the zone name or Unassigned.
+pub struct ZoneSummaryRow {
+    pub zone: String,
+    pub row: SummaryRow,
+}
+
+/// Zone rows from `rea_core::rollup::zone_breakdown`, in its order, in display units.
+pub fn zone_summary(
+    conditions: &[Condition],
+    job: &OstJob,
+    rows: &[ZoneRow],
+) -> Vec<ZoneSummaryRow> {
+    let ost: HashMap<Id, &OstCondition> = job.conditions.iter().map(|c| (c.uid, c)).collect();
+    let conds: HashMap<Id, &Condition> = conditions.iter().map(|c| (c.id, c)).collect();
+    let mut out: Vec<ZoneSummaryRow> = rows
+        .iter()
+        .filter_map(|z| {
+            let c = conds.get(&z.condition)?;
+            Some(ZoneSummaryRow {
+                zone: z.name.clone(),
+                row: row(c, ost.get(&c.id).copied(), Some(&z.quantities)),
+            })
+        })
+        .collect();
+    // Stable: zone order stays, conditions by number inside a zone.
+    out.sort_by_key(|r| {
+        (
+            rows.iter()
+                .position(|z| z.name == r.zone)
+                .unwrap_or(usize::MAX),
+            r.row.number,
+        )
+    });
+    out
 }
 
 #[cfg(test)]

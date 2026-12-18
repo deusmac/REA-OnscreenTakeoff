@@ -7,11 +7,11 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use crate::plan::PlanSource as PlanFile;
 use rea_core::model::{Measure, Page, Project};
-use rea_pdf::PlanFile;
 use rea_store::Store;
 
-use crate::doc::{result_from_code, Doc, OstSource};
+use crate::doc::{result_from_code, Doc, OstSource, Overlay};
 
 pub const EXT: &str = "reaproj";
 
@@ -66,6 +66,30 @@ pub fn new_from_pdf(pdf: &Path) -> Result<Doc, String> {
 /// typical areas, parent links, result codes), so a saved import keeps OST's numbers.
 const OST_EXTRA: &str = "ost_source";
 
+/// Name of the `.reaproj` extra holding the Bid window's estimate, stored in the same JSON
+/// shape as `Estimate::to_json`.
+const BID_EXTRA: &str = "bid_estimate";
+
+/// Name of the `.reaproj` extra holding page repeats and zones. A project saved before it
+/// existed has none and loads with the default setup.
+const TYPICALS_EXTRA: &str = "typical_setup";
+
+/// Name of the `.reaproj` extra holding page overlays (OST-11-049 to OST-11-063), keyed by
+/// base page id. A project saved before it existed has none and loads with no overlays.
+const OVERLAYS_EXTRA: &str = "page_overlays";
+
+/// Name of the `.reaproj` extra holding annotations, legend and named views (OST-08-001 to
+/// OST-08-060). A project saved before it existed has none and loads with no markup.
+const MARKUP_EXTRA: &str = "page_markup";
+
+/// Name of the `.reaproj` extra holding each page's view rotation in clockwise quarter
+/// turns, keyed by page id (OST-11-030). A project saved before it existed loads unturned.
+const TURNS_EXTRA: &str = "page_rotation";
+
+/// Name of the `.reaproj` extra holding each image plan page's deskew in degrees, keyed by
+/// page id (OST-11-040). A project saved before it existed loads square.
+const SKEW_EXTRA: &str = "page_deskew";
+
 pub fn open_reaproj(path: &Path) -> Result<Doc, String> {
     let s = Store::open(path).map_err(|e| e.to_string())?;
     let err = |e: rea_store::StoreError| e.to_string();
@@ -76,6 +100,27 @@ pub fn open_reaproj(path: &Path) -> Result<Doc, String> {
     if let Some(ost) = s.load_extra::<OstSource>(OST_EXTRA).map_err(err)? {
         doc.ost = ost;
     }
+    doc.estimate = s.load_extra::<rea_bid::Estimate>(BID_EXTRA).map_err(err)?;
+    doc.typicals = s
+        .load_extra::<rea_core::model::TypicalSetup>(TYPICALS_EXTRA)
+        .map_err(err)?
+        .unwrap_or_default();
+    doc.overlays = s
+        .load_extra::<HashMap<rea_core::model::Id, Overlay>>(OVERLAYS_EXTRA)
+        .map_err(err)?
+        .unwrap_or_default();
+    doc.markup = s
+        .load_extra::<rea_core::annotations::Markup>(MARKUP_EXTRA)
+        .map_err(err)?
+        .unwrap_or_default();
+    doc.page_turns = s
+        .load_extra::<HashMap<rea_core::model::Id, u32>>(TURNS_EXTRA)
+        .map_err(err)?
+        .unwrap_or_default();
+    doc.page_skew = s
+        .load_extra::<HashMap<rea_core::model::Id, f64>>(SKEW_EXTRA)
+        .map_err(err)?
+        .unwrap_or_default();
     Ok(doc)
 }
 
@@ -196,6 +241,24 @@ pub fn save(doc: &mut Doc, path: &Path, unpacked: Option<&Path>) -> Result<(), S
         if doc.ost != OstSource::default() {
             s.save_extra(OST_EXTRA, &doc.ost)?;
         }
+        if let Some(est) = &doc.estimate {
+            s.save_extra(BID_EXTRA, est)?;
+        }
+        if doc.typicals != rea_core::model::TypicalSetup::default() {
+            s.save_extra(TYPICALS_EXTRA, &doc.typicals)?;
+        }
+        if !doc.overlays.is_empty() {
+            s.save_extra(OVERLAYS_EXTRA, &doc.overlays)?;
+        }
+        if doc.markup != rea_core::annotations::Markup::default() {
+            s.save_extra(MARKUP_EXTRA, &doc.markup)?;
+        }
+        if doc.page_turns.values().any(|q| q % 4 != 0) {
+            s.save_extra(TURNS_EXTRA, &doc.page_turns)?;
+        }
+        if !doc.page_skew.is_empty() {
+            s.save_extra(SKEW_EXTRA, &doc.page_skew)?;
+        }
         Ok(())
     };
     if let Err(e) = write() {
@@ -210,7 +273,7 @@ pub fn save(doc: &mut Doc, path: &Path, unpacked: Option<&Path>) -> Result<(), S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::doc::tests::filled;
+    use crate::doc::tests::{filled, pt};
 
     #[test]
     fn save_and_reopen_round_trip() {
@@ -236,7 +299,39 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// The Bid window's estimate rides along in the project file and reloads equal.
+    #[test]
+    fn estimate_saves_in_project_file() {
+        let path = std::env::temp_dir().join("opentakeoff_estimate_round_trip.reaproj");
+        let _ = std::fs::remove_file(&path);
+        let mut d = filled();
+        let est = crate::bid_ui::tests::tiny();
+        d.estimate = Some(est.clone());
+        save(&mut d, &path, None).unwrap();
+        let r = open_reaproj(&path).unwrap();
+        let back = r.estimate.expect("estimate reloads");
+        assert_eq!(back, est);
+        assert_eq!(back.to_json().unwrap(), est.to_json().unwrap());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// A project saved without an estimate opens with none.
+    #[test]
+    fn project_without_estimate_opens_with_none() {
+        let path = std::env::temp_dir().join("opentakeoff_no_estimate.reaproj");
+        let _ = std::fs::remove_file(&path);
+        let mut d = filled();
+        assert!(d.estimate.is_none());
+        save(&mut d, &path, None).unwrap();
+        assert!(open_reaproj(&path).unwrap().estimate.is_none());
+        let _ = std::fs::remove_file(&path);
+    }
+
     /// Real job from JC's corpus (not in the repo): run with `-- --ignored`.
+    /// It failed at `assert_eq!(r.ost, d.ost)` (CLAUDE.md Traps 3). serde_json
+    /// `float_roundtrip` is now on in rea-store, and rea-store's
+    /// `awkward_floats_reload_bit_for_bit` shows JSON f64 values now reload exactly.
+    /// This test still needs a re-run on JC's PC, where the corpus lives, to confirm.
     #[test]
     #[ignore]
     fn saved_ost_job_keeps_exact_totals() {
@@ -262,6 +357,8 @@ mod tests {
     }
 
     #[test]
+    // Plan paths must carry a drive letter (local_plan_path), which only Windows has.
+    #[cfg_attr(not(windows), ignore = "drive-letter plan paths exist only on Windows")]
     fn save_moves_unpacked_plans_next_to_project() {
         let root = std::env::temp_dir().join("opentakeoff_plans_test");
         let _ = std::fs::remove_dir_all(&root);
@@ -281,6 +378,104 @@ mod tests {
         assert!(r.pages.iter().all(|p| Path::new(&p.file_path) == moved));
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// A project saved without page repeats or zones (as every project before them) stores
+    /// no setup and reloads with the default and the same totals; a setup round-trips.
+    #[test]
+    fn typical_setup_is_optional_and_round_trips() {
+        let path = std::env::temp_dir().join("opentakeoff_typicals_round_trip.reaproj");
+        let _ = std::fs::remove_file(&path);
+        let mut d = filled();
+        save(&mut d, &path, None).unwrap();
+        let s = Store::open(&path).unwrap();
+        let none: Option<rea_core::model::TypicalSetup> = s.load_extra(TYPICALS_EXTRA).unwrap();
+        assert!(none.is_none());
+        drop(s);
+        let r = open_reaproj(&path).unwrap();
+        assert_eq!(r.typicals, rea_core::model::TypicalSetup::default());
+        for (a, b) in d.summary().iter().zip(&r.summary()) {
+            assert_eq!(a.qty, b.qty);
+        }
+
+        d.set_page_repeat(2, 4);
+        d.add_zone(2, "Core", vec![pt(0.0, 0.0), pt(10.0, 0.0), pt(10.0, 10.0)])
+            .unwrap();
+        // Typical groups and markers (OST-10-019, OST-10-043) persist in the same extra.
+        let g = d.make_typical_group(&[d.takeoffs[0].id], "Unit A").unwrap();
+        let m = d.place_typical_marker(g, 0, pt(5.0, 5.0)).unwrap();
+        d.set_marker_count(m, 2);
+        save(&mut d, &path, None).unwrap();
+        let r = open_reaproj(&path).unwrap();
+        assert_eq!(r.typicals, d.typicals);
+        assert_eq!(r.summary()[0].qty, d.summary()[0].qty);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// OST-11-030: page rotation survives a reopen; an unturned project stores none.
+    #[test]
+    fn page_rotation_round_trips() {
+        let path = std::env::temp_dir().join("opentakeoff_page_rotation.reaproj");
+        let _ = std::fs::remove_file(&path);
+        let mut d = filled();
+        save(&mut d, &path, None).unwrap();
+        let s = Store::open(&path).unwrap();
+        let none: Option<HashMap<rea_core::model::Id, u32>> = s.load_extra(TURNS_EXTRA).unwrap();
+        assert!(none.is_none());
+        drop(s);
+        d.rotate_page(0, true);
+        d.rotate_page(0, true);
+        save(&mut d, &path, None).unwrap();
+        let r = open_reaproj(&path).unwrap();
+        assert_eq!(r.page_quarters(0), 2);
+        assert_eq!(r.page_quarters(1), 0);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// OST-11-040: a page's deskew survives a reopen; a square project stores none.
+    #[test]
+    fn page_deskew_round_trips() {
+        let path = std::env::temp_dir().join("opentakeoff_page_deskew.reaproj");
+        let _ = std::fs::remove_file(&path);
+        let mut d = filled();
+        save(&mut d, &path, None).unwrap();
+        let s = Store::open(&path).unwrap();
+        let none: Option<HashMap<rea_core::model::Id, f64>> = s.load_extra(SKEW_EXTRA).unwrap();
+        assert!(none.is_none());
+        drop(s);
+        assert!(!d.set_page_skew(1, 1.5).unwrap(), "no takeoff on page 1");
+        save(&mut d, &path, None).unwrap();
+        let r = open_reaproj(&path).unwrap();
+        assert_eq!(r.page_skew_deg(1), 1.5);
+        assert_eq!(r.page_skew_deg(0), 0.0);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// OST-11-049, OST-11-059: overlays and their alignment survive a reopen; a project
+    /// saved without overlays (as every project before them) stores none and loads none.
+    #[test]
+    fn overlays_are_optional_and_round_trip() {
+        let path = std::env::temp_dir().join("opentakeoff_overlays_round_trip.reaproj");
+        let _ = std::fs::remove_file(&path);
+        let mut d = filled();
+        save(&mut d, &path, None).unwrap();
+        let s = Store::open(&path).unwrap();
+        let none: Option<HashMap<rea_core::model::Id, Overlay>> =
+            s.load_extra(OVERLAYS_EXTRA).unwrap();
+        assert!(none.is_none());
+        drop(s);
+        assert!(open_reaproj(&path).unwrap().overlays.is_empty());
+
+        assert!(d.pages.len() >= 2);
+        d.set_overlay(0, 1).unwrap();
+        d.set_overlay_visible(0, false);
+        let base = d.pages[0].id;
+        d.overlays.get_mut(&base).unwrap().align.tx = 12.5;
+        save(&mut d, &path, None).unwrap();
+        let r = open_reaproj(&path).unwrap();
+        assert_eq!(r.overlays, d.overlays);
+        assert!(!r.overlay(0).unwrap().visible);
+        let _ = std::fs::remove_file(&path);
+    }
 }
 
 /// Plan paths come from project and job files, which may come from someone else: only open
@@ -289,10 +484,16 @@ mod tests {
 pub(crate) fn local_plan_path(p: &str) -> bool {
     use std::path::{Component, Prefix};
     let path = Path::new(p);
-    // Only a drive letter prefix (C:\); UNC, verbatim and device prefixes in any slash mix fail.
-    matches!(path.components().next(), Some(Component::Prefix(pre)) if matches!(pre.kind(), Prefix::Disk(_)))
-        && path.is_absolute()
-        && !path.components().any(|c| matches!(c, Component::ParentDir))
+    let no_parent = !path.components().any(|c| matches!(c, Component::ParentDir));
+    if cfg!(windows) {
+        // Only a drive letter prefix (C:\); UNC, verbatim and device prefixes in any slash mix fail.
+        matches!(path.components().next(), Some(Component::Prefix(pre)) if matches!(pre.kind(), Prefix::Disk(_)))
+            && path.is_absolute()
+            && no_parent
+    } else {
+        // Off Windows (cloud checks, Linux builds) there are no drive letters: any absolute path.
+        path.is_absolute() && no_parent
+    }
 }
 
 #[cfg(test)]
@@ -300,6 +501,15 @@ mod plan_path_tests {
     use super::local_plan_path;
 
     #[test]
+    #[cfg(not(windows))]
+    fn unix_absolute_paths_open_but_relative_and_parent_paths_do_not() {
+        assert!(local_plan_path("/home/me/plans/a101.png"));
+        assert!(!local_plan_path("plans/a101.png"));
+        assert!(!local_plan_path("/home/me/../etc/a.pdf"));
+    }
+
+    #[test]
+    #[cfg_attr(not(windows), ignore = "Windows path prefixes parse only on Windows")]
     fn rejects_unc_device_relative_and_parent_paths() {
         assert!(local_plan_path(r"E:\jobs\plans.pdf"));
         assert!(!local_plan_path(r"\\attacker\share\plans.pdf"));

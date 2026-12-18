@@ -1719,6 +1719,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -2841,10 +2843,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "rea-bid"
+version = "0.1.0"
+dependencies = [
+ "calamine",
+ "rea-export",
+ "rea-quickbid",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "rea-core"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2852,12 +2869,18 @@ name = "rea-desktop"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "rea-bid",
  "rea-core",
+ "rea-export",
+ "rea-image",
  "rea-ost",
  "rea-pdf",
+ "rea-quickbid",
  "rea-store",
  "rfd",
  "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2865,9 +2888,22 @@ name = "rea-export"
 version = "0.1.0"
 dependencies = [
  "calamine",
+ "flate2",
  "rust_xlsxwriter",
  "tempfile",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "rea-image"
+version = "0.1.0"
+dependencies = [
+ "fax",
+ "image",
+ "png",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tiff",
 ]
 
 [[package]]

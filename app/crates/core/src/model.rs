@@ -107,6 +107,8 @@ pub enum ResultKind {
     AreaIgnoringBackouts,
     AreaMinusAttachments,
     Perimeter,
+    /// Perimeter plus the footprint perimeters of attached counts (code 33, OST-05-023).
+    PerimeterPlusAttachments,
     GridLength,
     TileCountAverage,
     TileCountVisible,
@@ -187,4 +189,70 @@ pub struct BidArea {
     pub name: String,
     pub parent_id: Option<Id>,
     pub order: i64,
+}
+
+/// A named zone outline on one page, in PDF points like takeoff geometry (OST-07-015).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PageZone {
+    pub id: Id,
+    pub name: String,
+    pub page_id: Id,
+    pub ring: Vec<Point>,
+    /// "Count quantities as negative values" (OST-07-018).
+    #[serde(default)]
+    pub negative: bool,
+}
+
+/// Page repeats and zones of a project. Saved beside the project tables; a project saved
+/// before this existed loads with the default (no repeats, no zones).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TypicalSetup {
+    /// Repeats of a typical page (OST-10-051). Absent, 0 or 1 counts the page once.
+    pub page_repeats: std::collections::BTreeMap<Id, u32>,
+    pub zones: Vec<PageZone>,
+    /// Attachment links, child takeoff id to parent takeoff id (OST-05-040).
+    // shortcut: kept with the project extras here so it saves and undoes with them; it
+    // moves to a takeoff `parent_id` when the takeoff table grows one.
+    pub attachments: std::collections::BTreeMap<Id, Id>,
+    /// Typical groups: takeoff drawn once, copied by markers (OST-10-019).
+    pub groups: Vec<TypicalGroupDef>,
+    /// Placements of the groups (OST-10-038).
+    pub markers: Vec<TypicalMarker>,
+}
+
+/// A named set of takeoffs drawn once on one page, such as one unit's layout (OST-10-019).
+/// The original counts once; each marker adds copies (`rollup` module docs).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TypicalGroupDef {
+    pub id: Id,
+    pub name: String,
+    pub page_id: Id,
+    /// Takeoff ids of the original. A takeoff belongs to at most one group.
+    pub takeoffs: Vec<Id>,
+}
+
+/// One placement of a typical group, on the same or another page, in PDF points
+/// (OST-10-038). `count` is how many copies it stands for (OST-10-043); 0 adds none.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TypicalMarker {
+    pub id: Id,
+    pub group_id: Id,
+    pub page_id: Id,
+    pub at: Point,
+    pub count: u32,
+}
+
+impl Default for TypicalMarker {
+    fn default() -> Self {
+        TypicalMarker {
+            id: 0,
+            group_id: 0,
+            page_id: 0,
+            at: Point { x: 0.0, y: 0.0 },
+            count: 1,
+        }
+    }
 }
